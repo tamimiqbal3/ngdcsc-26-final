@@ -1,9 +1,11 @@
-import type { ClubNotice } from '../types';
+import type { ClubArticle, ClubNotice } from '../types';
 
 export type SeoRouteKey =
   | 'home'
   | 'notices'
   | 'notice_detail'
+  | 'articles'
+  | 'article_reader'
   | 'committee'
   | 'status'
   | 'form'
@@ -180,6 +182,45 @@ const NOTICES_SPECIFIC_KEYWORDS: string[] = [
   'একাদশ শ্রেণির নোটিশ এনজিডিসি',
   'দ্বাদশ শ্রেণির নোটিশ এনজিডিসি',
   'বিজ্ঞান ক্লাবের নিয়মিত আপডেট'
+];
+
+const ARTICLES_SPECIFIC_KEYWORDS: string[] = [
+  'NGDC Science Club Articles',
+  'NGDCSC Articles',
+  'NGDC Science Publications',
+  'NGDC Student Science Papers',
+  'NGDC Research Articles PDF',
+  'NGDC Scientific Essay Library',
+  'New Govt Degree College Science Articles',
+  'New Government Degree College Science Journal',
+  'NGDC Physics and Math Articles',
+  'NGDC Biology and Chemistry Articles',
+  'NGDC Astronomy and Robotics Articles',
+  'NGDC Online Science PDF Reader',
+  'NGDC Science Magazine Publications',
+  'Rajshahi College Science Articles',
+  'Bangladesh College Science Essays',
+  'HSC Science Study Articles NGDC',
+  'NGDC Olympiad Research Notes',
+  'NGDC Science Club Library',
+  'NGDC Student Authored Papers',
+  'NGDC Academic Science Journal',
+  'এনজিডিসি সায়েন্স ক্লাব আর্টিকেল',
+  'এনজিডিসি বিজ্ঞান প্রবন্ধ',
+  'বিজ্ঞান বিষয়ক নিবন্ধ ও প্রবন্ধ',
+  'নিউ গভঃ ডিগ্রি কলেজ বিজ্ঞান প্রকাশনা',
+  'নিউ গভর্নমেন্ট ডিগ্রি কলেজ আর্টিকেল',
+  'এনজিডিসিএসসি গবেষণা পত্র',
+  'শিক্ষার্থীদের বিজ্ঞান লেখা ও নিবন্ধ',
+  'বিজ্ঞান ক্লাব ডিজিটাল লাইব্রেরি',
+  'পিডিএফ আর্টিকেল রিডার এনজিডিসি',
+  'পদার্থবিজ্ঞান ও গণিত প্রবন্ধ',
+  'রসায়ন ও জীববিজ্ঞান নিবন্ধ',
+  'রোবটিক্স ও জ্যোতির্বিজ্ঞান লেখা',
+  'বিজ্ঞান ম্যাগাজিন ও দেয়ালিকা প্রবন্ধ',
+  'এইচএসসি বিজ্ঞান প্রবন্ধ সংকলন',
+  'রাজশাহী কলেজ বিজ্ঞান প্রবন্ধ',
+  'এনজিডিসি শিক্ষার্থী প্রকাশনা'
 ];
 
 const COMMITTEE_SPECIFIC_KEYWORDS: string[] = [
@@ -373,9 +414,55 @@ function dedupeKeywords(groups: string[][]): string[] {
 
 export function buildRouteSeoMetadata(
   route: SeoRouteKey,
-  activeNotice?: ClubNotice | null
+  activeNotice?: ClubNotice | null,
+  activeArticle?: ClubArticle | null
 ): RouteSeoMetadata {
   switch (route) {
+    case 'articles':
+      return {
+        title: 'Articles & Science Publications – NGDC SCIENCE CLUB | NGDCSC',
+        description:
+          'Read student science articles, research essays, and academic publications published by NGDC SCIENCE CLUB (New Government Degree College, Rajshahi). এনজিডিসি সায়েন্স ক্লাবের বিজ্ঞান বিষয়ক আর্টিকেল ও প্রবন্ধ।',
+        keywords: dedupeKeywords([
+          ARTICLES_SPECIFIC_KEYWORDS,
+          CORE_BRAND_KEYWORDS,
+          CORE_ACADEMIC_KEYWORDS
+        ]),
+        canonicalPath: '/articles',
+        robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+        ogType: 'website',
+        breadcrumbLabel: 'Articles'
+      };
+
+    case 'article_reader': {
+      const articleTitle = activeArticle?.title?.trim() || 'Science Article';
+      const articleAuthor = activeArticle?.author?.trim() || 'NGDC SCIENCE CLUB';
+      const dynamicKeywords = [
+        articleTitle,
+        `${articleTitle} NGDC`,
+        `${articleTitle} NGDC Science Club`,
+        `${articleTitle} NGDCSC`,
+        articleAuthor,
+        `${articleAuthor} NGDC Science Club`
+      ];
+      return {
+        title: `${articleTitle} by ${articleAuthor} – NGDC SCIENCE CLUB`,
+        description: `Read "${articleTitle}" written by ${articleAuthor} on the official NGDC SCIENCE CLUB (NGDCSC), New Government Degree College, Rajshahi portal.`,
+        keywords: dedupeKeywords([
+          dynamicKeywords,
+          ARTICLES_SPECIFIC_KEYWORDS,
+          CORE_BRAND_KEYWORDS,
+          CORE_ACADEMIC_KEYWORDS
+        ]),
+        canonicalPath: activeArticle?.id
+          ? `/articles?id=${encodeURIComponent(activeArticle.id)}`
+          : '/articles',
+        robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+        ogType: 'article',
+        breadcrumbLabel: articleTitle
+      };
+    }
+
     case 'notices':
       return {
         title: 'Official Notice Board – NGDC SCIENCE CLUB | NGDCSC',
@@ -574,7 +661,8 @@ export function buildStructuredDataJsonLd(
   meta: RouteSeoMetadata,
   origin: string,
   route: SeoRouteKey,
-  activeNotice?: ClubNotice | null
+  activeNotice?: ClubNotice | null,
+  activeArticle?: ClubArticle | null
 ): Record<string, any> {
   const cleanOrigin = origin.replace(/\/+$/, '');
   const pageUrl = `${cleanOrigin}${meta.canonicalPath}`;
@@ -631,7 +719,7 @@ export function buildStructuredDataJsonLd(
       publisher: { '@id': `${cleanOrigin}/#organization` }
     },
     {
-      '@type': route === 'notices' ? 'CollectionPage' : 'WebPage',
+      '@type': route === 'notices' || route === 'articles' ? 'CollectionPage' : 'WebPage',
       '@id': `${pageUrl}#webpage`,
       url: pageUrl,
       name: meta.title,
@@ -665,6 +753,19 @@ export function buildStructuredDataJsonLd(
         name: meta.breadcrumbLabel,
         item: pageUrl
       });
+    } else if (route === 'article_reader') {
+      items.push({
+        '@type': 'ListItem',
+        position: 2,
+        name: 'Articles',
+        item: `${cleanOrigin}/articles`
+      });
+      items.push({
+        '@type': 'ListItem',
+        position: 3,
+        name: meta.breadcrumbLabel,
+        item: pageUrl
+      });
     } else {
       items.push({
         '@type': 'ListItem',
@@ -689,6 +790,23 @@ export function buildStructuredDataJsonLd(
       author: {
         '@type': 'Organization',
         name: activeNotice.publishedBy || 'NGDC SCIENCE CLUB'
+      },
+      publisher: { '@id': `${cleanOrigin}/#organization` },
+      mainEntityOfPage: { '@id': `${pageUrl}#webpage` }
+    });
+  }
+
+  if (route === 'article_reader' && activeArticle) {
+    graph.push({
+      '@type': 'Article',
+      headline: activeArticle.title,
+      datePublished: activeArticle.createdAt
+        ? activeArticle.createdAt.split('T')[0]
+        : new Date().toISOString().split('T')[0],
+      description: meta.description,
+      author: {
+        '@type': 'Person',
+        name: activeArticle.author || 'NGDC SCIENCE CLUB'
       },
       publisher: { '@id': `${cleanOrigin}/#organization` },
       mainEntityOfPage: { '@id': `${pageUrl}#webpage` }

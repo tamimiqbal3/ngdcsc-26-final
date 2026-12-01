@@ -3,7 +3,7 @@ import {
   buildStructuredDataJsonLd,
   type SeoRouteKey
 } from '../src/utils/seoData.ts';
-import type { ClubNotice } from '../src/types.ts';
+import type { ClubArticle, ClubNotice } from '../src/types.ts';
 
 interface HeaderMap {
   [key: string]: string | string[] | undefined;
@@ -106,6 +106,44 @@ async function fetchPublicNoticeEntries(origin: string): Promise<SitemapEntry[]>
   }
 }
 
+async function fetchPublicArticleEntries(origin: string): Promise<SitemapEntry[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1800);
+  try {
+    const resp = await fetch(
+      'https://firestore.googleapis.com/v1/projects/ngdcsc-a8228/databases/(default)/documents/articles?pageSize=200',
+      { signal: controller.signal }
+    );
+    if (!resp.ok) return [];
+    const data: any = await resp.json();
+    const docs = Array.isArray(data?.documents) ? data.documents : [];
+    const entries: SitemapEntry[] = [];
+    for (const d of docs) {
+      const fields = d?.fields || {};
+      const id =
+        fields?.id?.stringValue ||
+        (typeof d?.name === 'string' ? d.name.split('/').pop() : '');
+      if (!id) continue;
+      const createdAt = fields?.createdAt?.stringValue;
+      const validDate =
+        createdAt && /^\d{4}-\d{2}-\d{2}/.test(createdAt)
+          ? createdAt.slice(0, 10)
+          : undefined;
+      entries.push({
+        loc: `${origin}/articles?id=${encodeURIComponent(id)}`,
+        lastmod: validDate,
+        changefreq: 'monthly',
+        priority: '0.75'
+      });
+    }
+    return entries;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function handleSitemap(req: SeoRequestLike, res: SeoResponseLike) {
   const origin = resolveOrigin(req);
   const today = new Date().toISOString().split('T')[0];
@@ -113,14 +151,18 @@ export async function handleSitemap(req: SeoRequestLike, res: SeoResponseLike) {
   const staticEntries: SitemapEntry[] = [
     { loc: `${origin}/`, lastmod: today, changefreq: 'daily', priority: '1.0' },
     { loc: `${origin}/notices`, lastmod: today, changefreq: 'daily', priority: '0.9' },
+    { loc: `${origin}/articles`, lastmod: today, changefreq: 'daily', priority: '0.9' },
     { loc: `${origin}/committee`, lastmod: today, changefreq: 'monthly', priority: '0.8' },
     { loc: `${origin}/status`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
     { loc: `${origin}/form`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
     { loc: `${origin}/login`, lastmod: today, changefreq: 'monthly', priority: '0.6' }
   ];
 
-  const noticeEntries = await fetchPublicNoticeEntries(origin);
-  const allEntries = [...staticEntries, ...noticeEntries];
+  const [noticeEntries, articleEntries] = await Promise.all([
+    fetchPublicNoticeEntries(origin),
+    fetchPublicArticleEntries(origin)
+  ]);
+  const allEntries = [...staticEntries, ...noticeEntries, ...articleEntries];
 
   const urlBlocks = allEntries
     .map((item) => {
@@ -161,12 +203,13 @@ function escapeHtmlAttr(str: string): string {
     .replace(/>/g, '&gt;');
 }
 
-function resolveRouteFromRequestPath(rawPath: string, noticeId: string | null): SeoRouteKey {
+function resolveRouteFromRequestPath(rawPath: string, itemId: string | null): SeoRouteKey {
   const clean = rawPath.toLowerCase().replace(/\/+$/, '');
   if (clean === '/admin' || clean.endsWith('/admin')) return 'admin';
   if (clean === '/login' || clean.endsWith('/login')) return 'login';
   if (clean === '/dashboard' || clean === '/my-dashboard' || clean.endsWith('/dashboard')) return 'dashboard';
-  if (clean === '/notices' || clean.endsWith('/notices')) return noticeId ? 'notice_detail' : 'notices';
+  if (clean === '/articles' || clean.endsWith('/articles')) return itemId ? 'article_reader' : 'articles';
+  if (clean === '/notices' || clean.endsWith('/notices')) return itemId ? 'notice_detail' : 'notices';
   if (clean === '/committee' || clean.endsWith('/committee')) return 'committee';
   if (clean === '/status' || clean.endsWith('/status')) return 'status';
   if (clean === '/slip' || clean.endsWith('/slip')) return 'slip';
@@ -203,6 +246,32 @@ async function fetchSingleNoticeForSeo(noticeId: string): Promise<ClubNotice | n
   }
 }
 
+async function fetchSingleArticleForSeo(articleId: string): Promise<ClubArticle | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1200);
+  try {
+    const resp = await fetch(
+      `https://firestore.googleapis.com/v1/projects/ngdcsc-a8228/databases/(default)/documents/articles/${encodeURIComponent(articleId)}`,
+      { signal: controller.signal }
+    );
+    if (!resp.ok) return null;
+    const doc: any = await resp.json();
+    const f = doc?.fields;
+    if (!f) return null;
+    return {
+      id: f?.id?.stringValue || articleId,
+      title: f?.title?.stringValue || 'Science Article',
+      author: f?.author?.stringValue || 'NGDC SCIENCE CLUB',
+      sourceType: f?.sourceType?.stringValue === 'file' ? 'file' : 'link',
+      createdAt: f?.createdAt?.stringValue || undefined
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function injectRouteSeoIntoHtml(
   html: string,
   reqUrl: string,
@@ -210,26 +279,26 @@ export async function injectRouteSeoIntoHtml(
 ): Promise<string> {
   const origin = resolveOrigin({ headers });
   let pathname = '/';
-  let noticeId: string | null = null;
+  let itemId: string | null = null;
   try {
     const parsed = new URL(reqUrl || '/', origin);
     pathname = parsed.pathname;
-    noticeId = parsed.searchParams.get('id');
+    itemId = parsed.searchParams.get('id');
   } catch {
     pathname = '/';
   }
 
-  const route = resolveRouteFromRequestPath(pathname, noticeId);
-  const activeNotice =
-    route === 'notice_detail' && noticeId
-      ? await fetchSingleNoticeForSeo(noticeId)
-      : null;
+  const route = resolveRouteFromRequestPath(pathname, itemId);
+  const [activeNotice, activeArticle] = await Promise.all([
+    route === 'notice_detail' && itemId ? fetchSingleNoticeForSeo(itemId) : Promise.resolve(null),
+    route === 'article_reader' && itemId ? fetchSingleArticleForSeo(itemId) : Promise.resolve(null)
+  ]);
 
-  const meta = buildRouteSeoMetadata(route, activeNotice);
+  const meta = buildRouteSeoMetadata(route, activeNotice, activeArticle);
   const fullUrl = `${origin}${meta.canonicalPath}`;
   const imageUrl = `${origin}/assets/club-logo.png`;
   const jsonLd = JSON.stringify(
-    buildStructuredDataJsonLd(meta, origin, route, activeNotice)
+    buildStructuredDataJsonLd(meta, origin, route, activeNotice, activeArticle)
   ).replace(/</g, '\\u003c');
 
   let out = html;

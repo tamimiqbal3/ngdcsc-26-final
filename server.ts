@@ -10,6 +10,7 @@ import {
   handleUnregister
 } from './api/_pushEngine.ts';
 import { handleRobots, handleSitemap, injectRouteSeoIntoHtml } from './api/_seoEngine.ts';
+import { handlePdfProxy } from './api/_pdfProxy.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 
@@ -32,6 +33,12 @@ async function startServer() {
   app.get('/robots.txt', (req, res) => {
     void handleRobots(req, res).catch((err: any) => {
       res.status(500).send(err?.message || 'Failed to generate robots.txt');
+    });
+  });
+
+  app.get('/api/pdf-proxy', (req, res) => {
+    void handlePdfProxy(req as any, res as any).catch((err: any) => {
+      res.status(500).json({ error: err?.message || 'PDF proxy error' });
     });
   });
 

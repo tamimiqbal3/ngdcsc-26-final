@@ -44,6 +44,7 @@ import {
   SubmissionRecord, 
   ExecutiveMember, 
   ClubNotice, 
+  ClubArticle,
   PublicMemberStatus, 
   MemberStatus, 
   MembershipRegistrationSetting, 
@@ -136,6 +137,7 @@ export const SUPER_ADMIN_EMAILS = [
 const LS_MEMBERS_KEY = 'ngdcsc_firebase_members_cache';
 const LS_COMMITTEE_KEY = 'ngdcsc_firebase_committee_cache';
 const LS_NOTICES_KEY = 'ngdcsc_firebase_notices_cache';
+const LS_ARTICLES_KEY = 'ngdcsc_firebase_articles_cache';
 const LS_ACTIVE_MEMBER_COUNT_KEY = 'ngdcsc_active_member_count_cache';
 
 export function getCachedActiveMemberCount(): number | null {
@@ -158,6 +160,19 @@ export function getCachedActiveMemberCount(): number | null {
 export function getCachedNotices(): ClubNotice[] {
   try {
     const raw = localStorage.getItem(LS_NOTICES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+export function getCachedArticles(): ClubArticle[] {
+  try {
+    const raw = localStorage.getItem(LS_ARTICLES_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) return parsed;
@@ -3216,6 +3231,323 @@ export async function sendPresidentIndividualBroadcast(params: {
 
   return { sentCount, failedCount };
 }
+
+// ==================== ARTICLES OPERATIONS ====================
+
+const ARTICLE_INLINE_THRESHOLD = 650000;
+const ARTICLE_CHUNK_SIZE = 520000;
+
+function sanitizeArticlesForLocalCache(list: ClubArticle[]): ClubArticle[] {
+  return list.map((a) => ({
+    id: a.id,
+    title: a.title,
+    author: a.author,
+    sourceType: a.sourceType,
+    fileUrl:
+      a.sourceType === 'file' && a.fileUrl && a.fileUrl.startsWith('data:') && a.fileUrl.length > 20000
+        ? null
+        : a.fileUrl || null,
+    fileName: a.fileName || null,
+    chunkCount: a.chunkCount || 0,
+    createdAt: a.createdAt
+  }));
+}
+
+function getArticleTimestampMs(a: ClubArticle): number {
+  if (a.createdAt) {
+    const t = Date.parse(a.createdAt);
+    if (!Number.isNaN(t)) return t;
+  }
+  const match = a.id?.match(/^article_(\d{10,})$/);
+  if (match) {
+    const n = Number(match[1]);
+    if (!Number.isNaN(n)) return n;
+  }
+  return 0;
+}
+
+function sortArticlesNewestFirst(list: ClubArticle[]): ClubArticle[] {
+  return [...list].sort((a, b) => getArticleTimestampMs(b) - getArticleTimestampMs(a));
+}
+
+export async function fetchArticlesFromFirebase(): Promise<ClubArticle[]> {
+  try {
+    const snap = await getDocsFromServer(collection(db, 'articles'));
+    const list: ClubArticle[] = [];
+    snap.forEach((d) => {
+      const data = d.data() as any;
+      list.push({
+        id: d.id,
+        title: data.title || '',
+        author: data.author || '',
+        sourceType: data.sourceType === 'file' ? 'file' : 'link',
+        fileUrl: data.fileUrl ?? null,
+        fileName: data.fileName ?? null,
+        chunkCount: Number(data.chunkCount || 0),
+        createdAt: data.createdAt || undefined
+      });
+    });
+    const sorted = sortArticlesNewestFirst(list);
+    try {
+      localStorage.setItem(LS_ARTICLES_KEY, JSON.stringify(sanitizeArticlesForLocalCache(sorted)));
+    } catch {
+      // ignore cache quota errors
+    }
+    return sorted;
+  } catch (err) {
+    console.warn('Firestore fetch articles error, using cache:', err);
+    return getCachedArticles();
+  }
+}
+
+export function subscribeToArticles(
+  callback: (articles: ClubArticle[]) => void
+): Unsubscribe {
+  const cached = getCachedArticles();
+  if (cached.length > 0) {
+    callback(sortArticlesNewestFirst(cached));
+  }
+
+  return onSnapshot(
+    collection(db, 'articles'),
+    (snapshot) => {
+      const list: ClubArticle[] = [];
+      snapshot.forEach((d) => {
+        const data = d.data() as any;
+        list.push({
+          id: d.id,
+          title: data.title || '',
+          author: data.author || '',
+          sourceType: data.sourceType === 'file' ? 'file' : 'link',
+          fileUrl: data.fileUrl ?? null,
+          fileName: data.fileName ?? null,
+          chunkCount: Number(data.chunkCount || 0),
+          createdAt: data.createdAt || undefined
+        });
+      });
+      const sorted = sortArticlesNewestFirst(list);
+      try {
+        localStorage.setItem(LS_ARTICLES_KEY, JSON.stringify(sanitizeArticlesForLocalCache(sorted)));
+      } catch {
+        // ignore cache quota errors
+      }
+      callback(sorted);
+    },
+    (err) => {
+      console.warn('Realtime articles listener warning:', err);
+      const fallback = getCachedArticles();
+      if (fallback.length > 0) callback(sortArticlesNewestFirst(fallback));
+    }
+  );
+}
+
+export async function fetchArticlePdfSource(article: ClubArticle): Promise<string> {
+  if (article.sourceType === 'link' && article.fileUrl) {
+    return article.fileUrl;
+  }
+  if (article.fileUrl && !article.chunkCount) {
+    return article.fileUrl;
+  }
+
+  // Ensure latest document metadata (in case cache omitted large inline fileUrl)
+  const docSnap = await getDoc(doc(db, 'articles', article.id));
+  const data = docSnap.exists() ? (docSnap.data() as any) : null;
+  if (data?.sourceType === 'link' && data?.fileUrl) {
+    return data.fileUrl;
+  }
+  if (data?.fileUrl && (!data?.chunkCount || Number(data.chunkCount) === 0)) {
+    return data.fileUrl;
+  }
+
+  const chunksSnap = await getDocs(collection(db, 'articles', article.id, 'chunks'));
+  if (chunksSnap.empty) {
+    throw new Error('PDF file not found for this article.');
+  }
+
+  const chunkItems: Array<{ index: number; data: string }> = [];
+  chunksSnap.forEach((c) => {
+    const cd = c.data() as any;
+    const match = c.id.match(/chunk_(\d+)/);
+    const idx = typeof cd.index === 'number' ? cd.index : match ? Number(match[1]) : 0;
+    if (typeof cd.data === 'string') {
+      chunkItems.push({ index: idx, data: cd.data });
+    }
+  });
+
+  chunkItems.sort((a, b) => a.index - b.index);
+  const assembled = chunkItems.map((x) => x.data).join('');
+  if (!assembled) {
+    throw new Error('PDF data could not be reassembled.');
+  }
+  return assembled;
+}
+
+async function deleteArticleChunks(articleId: string, keepCount = 0): Promise<void> {
+  try {
+    const snap = await getDocs(collection(db, 'articles', articleId, 'chunks'));
+    const deletions: Promise<void>[] = [];
+    snap.forEach((c) => {
+      if (keepCount === 0) {
+        deletions.push(deleteDoc(c.ref));
+      } else {
+        const cd = c.data() as any;
+        const match = c.id.match(/chunk_(\d+)/);
+        const idx = typeof cd.index === 'number' ? cd.index : match ? Number(match[1]) : 999999;
+        if (idx >= keepCount) {
+          deletions.push(deleteDoc(c.ref));
+        }
+      }
+    });
+    if (deletions.length > 0) {
+      await Promise.all(deletions);
+    }
+  } catch (err) {
+    console.warn('Cleanup article chunks warning:', err);
+  }
+}
+
+export async function saveArticleToFirebase(
+  article: ClubArticle,
+  rawDataUrl?: string | null
+): Promise<ClubArticle> {
+  const articleId = article.id || `article_${Date.now()}`;
+  const createdAt = article.createdAt || new Date().toISOString();
+  const title = article.title.trim();
+  const author = article.author.trim();
+
+  let savedRecord: ClubArticle;
+
+  if (article.sourceType === 'link') {
+    await deleteArticleChunks(articleId, 0);
+    const linkUrl = (article.fileUrl || '').trim();
+    savedRecord = {
+      id: articleId,
+      title,
+      author,
+      sourceType: 'link',
+      fileUrl: linkUrl || null,
+      fileName: null,
+      chunkCount: 0,
+      createdAt
+    };
+    await setDoc(doc(db, 'articles', articleId), {
+      ...savedRecord,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    const effectiveDataUrl = rawDataUrl !== undefined ? rawDataUrl : article.fileUrl;
+
+    if (!effectiveDataUrl) {
+      // Editing metadata (title/author) of an existing chunked PDF without replacing the file
+      savedRecord = {
+        id: articleId,
+        title,
+        author,
+        sourceType: 'file',
+        fileUrl: null,
+        fileName: article.fileName || null,
+        chunkCount: article.chunkCount || 0,
+        createdAt
+      };
+      await setDoc(
+        doc(db, 'articles', articleId),
+        {
+          id: articleId,
+          title,
+          author,
+          sourceType: 'file',
+          fileName: article.fileName || null,
+          createdAt,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
+    } else if (effectiveDataUrl.length <= ARTICLE_INLINE_THRESHOLD) {
+      await deleteArticleChunks(articleId, 0);
+      savedRecord = {
+        id: articleId,
+        title,
+        author,
+        sourceType: 'file',
+        fileUrl: effectiveDataUrl,
+        fileName: article.fileName || 'article.pdf',
+        chunkCount: 0,
+        createdAt
+      };
+      await setDoc(doc(db, 'articles', articleId), {
+        ...savedRecord,
+        updatedAt: serverTimestamp()
+      });
+    } else {
+      const chunks: string[] = [];
+      for (let i = 0; i < effectiveDataUrl.length; i += ARTICLE_CHUNK_SIZE) {
+        chunks.push(effectiveDataUrl.slice(i, i + ARTICLE_CHUNK_SIZE));
+      }
+
+      // Upload chunks sequentially in small parallel batches so large PDFs save reliably
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+        await Promise.all(
+          chunks.slice(i, i + BATCH_SIZE).map((chunkStr, offset) => {
+            const idx = i + offset;
+            return setDoc(doc(db, 'articles', articleId, 'chunks', `chunk_${idx}`), {
+              index: idx,
+              data: chunkStr
+            });
+          })
+        );
+      }
+      await deleteArticleChunks(articleId, chunks.length);
+
+      savedRecord = {
+        id: articleId,
+        title,
+        author,
+        sourceType: 'file',
+        fileUrl: null,
+        fileName: article.fileName || 'article.pdf',
+        chunkCount: chunks.length,
+        createdAt
+      };
+      await setDoc(doc(db, 'articles', articleId), {
+        ...savedRecord,
+        updatedAt: serverTimestamp()
+      });
+    }
+  }
+
+  try {
+    const cached = getCachedArticles();
+    const exists = cached.some((a) => a.id === articleId);
+    const updated = exists
+      ? cached.map((a) => (a.id === articleId ? savedRecord : a))
+      : [savedRecord, ...cached];
+    localStorage.setItem(
+      LS_ARTICLES_KEY,
+      JSON.stringify(sanitizeArticlesForLocalCache(sortArticlesNewestFirst(updated)))
+    );
+  } catch {
+    // ignore quota errors
+  }
+
+  return savedRecord;
+}
+
+export async function deleteArticleFromFirebase(id: string): Promise<void> {
+  try {
+    const cached = getCachedArticles().filter((a) => a.id !== id);
+    localStorage.setItem(
+      LS_ARTICLES_KEY,
+      JSON.stringify(sanitizeArticlesForLocalCache(cached))
+    );
+  } catch {
+    // ignore
+  }
+
+  await deleteArticleChunks(id, 0);
+  await deleteDoc(doc(db, 'articles', id));
+}
+
 
 
 

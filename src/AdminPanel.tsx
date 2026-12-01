@@ -40,7 +40,9 @@ import {
   Unlock,
   Ban,
   Sparkles,
-  QrCode
+  QrCode,
+  BookOpen,
+  Link2
 } from 'lucide-react';
 import ImageAdjustModal from './components/ImageAdjustModal';
 import EmailLogsPanel from './components/EmailLogsPanel';
@@ -49,6 +51,8 @@ import {
   SubmissionRecord, 
   ExecutiveMember, 
   ClubNotice, 
+  ClubArticle,
+  ArticleSourceType,
   MemberStatus, 
   SectionType, 
   BatchType,
@@ -79,6 +83,11 @@ import {
   fetchNoticesFromFirebase,
   saveNoticeToFirebase,
   deleteNoticeFromFirebase,
+  fetchArticlesFromFirebase,
+  saveArticleToFirebase,
+  deleteArticleFromFirebase,
+  subscribeToArticles,
+  getCachedArticles,
   syncAllMembersToStatusDocs,
   extractSerial,
   getNextMembershipId,
@@ -127,7 +136,7 @@ interface AdminPanelProps {
   onExit: () => void;
 }
 
-type TabType = 'dashboard' | 'members' | 'attendance' | 'email_logs' | 'committee' | 'notices' | 'settings';
+type TabType = 'dashboard' | 'members' | 'attendance' | 'email_logs' | 'committee' | 'notices' | 'articles' | 'settings';
 
 export default function AdminPanel({ onExit }: AdminPanelProps) {
   // Auth state
@@ -234,6 +243,7 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
       return [];
     }
   });
+  const [articles, setArticles] = useState<ClubArticle[]>(() => getCachedArticles());
   const [emailLogs, setEmailLogs] = useState<EmailLogRecord[]>(() => {
     try {
       const raw = localStorage.getItem('ngdcsc_firebase_email_logs_cache');
@@ -272,6 +282,11 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
   // Notices Modals
   const [editingNotice, setEditingNotice] = useState<ClubNotice | null>(null);
   const [showAddNoticeModal, setShowAddNoticeModal] = useState(false);
+
+  // Articles Modals & Search
+  const [editingArticle, setEditingArticle] = useState<ClubArticle | null>(null);
+  const [showAddArticleModal, setShowAddArticleModal] = useState(false);
+  const [articleSearch, setArticleSearch] = useState('');
 
   // File input refs
   const memberPhotoInputRef = useRef<HTMLInputElement>(null);
@@ -613,6 +628,11 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
       setAttendanceSessions(sessions);
     });
 
+    // 7. Articles real-time stream
+    const unsubArticles = subscribeToArticles((liveArticles) => {
+      setArticles(liveArticles);
+    });
+
     return () => {
       unsubMembers();
       unsubCommittee();
@@ -621,21 +641,24 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
       unsubEmailLogs();
       unsubAttendance();
       unsubAttendanceSessions();
+      unsubArticles();
     };
   }, [isAuthenticated]);
 
   const loadAllData = async () => {
     setLoadingData(true);
     try {
-      const [membersData, committeeData, noticesData, emailLogsData] = await Promise.all([
+      const [membersData, committeeData, noticesData, articlesData, emailLogsData] = await Promise.all([
         fetchMembersFromFirebase(),
         fetchCommitteeFromFirebase(INITIAL_COMMITTEE),
         fetchNoticesFromFirebase(),
+        fetchArticlesFromFirebase(),
         fetchEmailLogsFromFirebase()
       ]);
       setMembers(membersData);
       setCommittee(committeeData);
       setNotices(noticesData);
+      setArticles(articlesData);
       setEmailLogs(emailLogsData);
     } catch (err) {
       console.error('Error loading admin data:', err);
@@ -1038,6 +1061,29 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
     setNotices(prev => prev.filter(n => n.id !== noticeId));
   };
 
+  // Article Actions
+  const handleSaveArticle = async (article: ClubArticle, rawDataUrl?: string | null) => {
+    try {
+      const saved = await saveArticleToFirebase(article, rawDataUrl);
+      setArticles((prev) => {
+        const exists = prev.some((a) => a.id === saved.id);
+        return exists ? prev.map((a) => (a.id === saved.id ? saved : a)) : [saved, ...prev];
+      });
+      setEditingArticle(null);
+      setShowAddArticleModal(false);
+    } catch (err: any) {
+      console.error('Error saving article:', err);
+      alert('Failed to save article: ' + (err?.message || 'Check file or link and try again.'));
+    }
+  };
+
+  const handleDeleteArticle = async (articleId: string | undefined) => {
+    if (!articleId) return;
+    if (!window.confirm('Are you sure you want to delete this article?')) return;
+    await deleteArticleFromFirebase(articleId);
+    setArticles((prev) => prev.filter((a) => a.id !== articleId));
+  };
+
   // Filtered and serially ordered members list (1, 2, 3...)
   const filteredMembers = useMemo(() => {
     return [...members]
@@ -1422,6 +1468,25 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
               activeTab === 'notices' ? 'bg-emerald-700 text-emerald-100' : 'bg-slate-100 text-slate-700'
             }`}>
               {notices.length}
+            </span>
+          </button>
+
+          {/* 5. Articles Tab */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('articles')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+              activeTab === 'articles'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <BookOpen className="w-4 h-4 shrink-0" />
+            <span>Articles</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+              activeTab === 'articles' ? 'bg-emerald-700 text-emerald-100' : 'bg-slate-100 text-slate-700'
+            }`}>
+              {articles.length}
             </span>
           </button>
 
@@ -2356,6 +2421,115 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* ===================== TAB 3B: ARTICLES ===================== */}
+        {activeTab === 'articles' && (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-emerald-600" />
+                  <span>Articles Management ({articles.length})</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Publish unlimited PDF articles via file attachment or direct link for the main website Articles reader.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAddArticleModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Article</span>
+              </button>
+            </div>
+
+            {articles.length > 0 && (
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={articleSearch}
+                  onChange={(e) => setArticleSearch(e.target.value)}
+                  placeholder="Search articles by title or author..."
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-medium text-slate-900 focus:border-emerald-500 focus:outline-none shadow-2xs"
+                />
+              </div>
+            )}
+
+            {articles.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+                <BookOpen className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-sm font-bold text-slate-800">No articles published yet</p>
+                <p className="text-xs text-slate-500">Click &quot;Add Article&quot; to publish your first article.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {articles
+                  .filter((a) => {
+                    const q = articleSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      a.title.toLowerCase().includes(q) ||
+                      a.author.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((article) => (
+                    <div
+                      key={article.id}
+                      className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs hover:border-emerald-500/50 transition-all flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="font-extrabold text-sm sm:text-base text-slate-900 leading-snug break-words">
+                            {article.title}
+                          </h3>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setEditingArticle(article)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-200 transition-colors cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteArticle(article.id)}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                              title="Delete Article"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+                          <UserIcon className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span className="truncate">{article.author}</span>
+                        </p>
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
+                        {article.sourceType === 'link' ? (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-1 rounded-lg max-w-full truncate">
+                            <Link2 className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{article.fileUrl || 'External PDF Link'}</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg max-w-full truncate">
+                            <FileText className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{article.fileName || 'Uploaded PDF'}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -3459,6 +3633,15 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
           initialNotice={editingNotice}
           onClose={() => { setShowAddNoticeModal(false); setEditingNotice(null); }}
           onSave={handleSaveNotice}
+        />
+      )}
+
+      {/* ===================== MODAL: ADD / EDIT ARTICLE ===================== */}
+      {(showAddArticleModal || editingArticle) && (
+        <ArticleModal
+          initialArticle={editingArticle}
+          onClose={() => { setShowAddArticleModal(false); setEditingArticle(null); }}
+          onSave={handleSaveArticle}
         />
       )}
 
@@ -4683,3 +4866,295 @@ function NoticeModal({
     </div>
   );
 }
+
+// -------------------------------------------------------------
+// ADD / EDIT ARTICLE MODAL (Title, Written By, PDF File or Link)
+// -------------------------------------------------------------
+function ArticleModal({
+  initialArticle,
+  onClose,
+  onSave
+}: {
+  initialArticle: ClubArticle | null;
+  onClose: () => void;
+  onSave: (article: ClubArticle, rawDataUrl?: string | null) => Promise<void> | void;
+}) {
+  const [title, setTitle] = useState(initialArticle?.title || '');
+  const [author, setAuthor] = useState(initialArticle?.author || '');
+  const [sourceType, setSourceType] = useState<ArticleSourceType>(
+    initialArticle?.sourceType || 'file'
+  );
+  const [linkUrl, setLinkUrl] = useState(
+    initialArticle?.sourceType === 'link' ? initialArticle?.fileUrl || '' : ''
+  );
+  const [uploadedDataUrl, setUploadedDataUrl] = useState<string | null>(
+    initialArticle?.sourceType === 'file' ? initialArticle?.fileUrl || null : null
+  );
+  const [fileName, setFileName] = useState<string | null>(
+    initialArticle?.sourceType === 'file' ? initialArticle?.fileName || null : null
+  );
+  const [hasExistingChunkedFile, setHasExistingChunkedFile] = useState<boolean>(
+    Boolean(
+      initialArticle?.sourceType === 'file' &&
+        (initialArticle?.fileUrl || (initialArticle?.chunkCount && initialArticle.chunkCount > 0))
+    )
+  );
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+
+  const handlePdfUpload = (file: File) => {
+    setErrorMsg(null);
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      setErrorMsg('Please select a valid PDF file (.pdf).');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setErrorMsg('PDF size must not exceed 12 MB.');
+      return;
+    }
+    setUploadingFile(true);
+    setFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const result = ev.target?.result as string;
+      setUploadedDataUrl(result);
+      setHasExistingChunkedFile(true);
+      setUploadingFile(false);
+    };
+    reader.onerror = () => {
+      setErrorMsg('Failed to read PDF file. Please try again.');
+      setUploadingFile(false);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (!title.trim()) {
+      setErrorMsg('Please enter the article title.');
+      return;
+    }
+    if (!author.trim()) {
+      setErrorMsg('Please enter the author name.');
+      return;
+    }
+
+    if (sourceType === 'link') {
+      const trimmedLink = linkUrl.trim();
+      if (!trimmedLink || (!trimmedLink.startsWith('http://') && !trimmedLink.startsWith('https://'))) {
+        setErrorMsg('Please enter a valid http:// or https:// PDF link.');
+        return;
+      }
+    } else if (!uploadedDataUrl && !hasExistingChunkedFile) {
+      setErrorMsg('Please attach a PDF file or switch to Link.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await onSave(
+        {
+          id: initialArticle?.id || `article_${Date.now()}`,
+          title: title.trim(),
+          author: author.trim(),
+          sourceType,
+          fileUrl: sourceType === 'link' ? linkUrl.trim() : undefined,
+          fileName: sourceType === 'file' ? fileName || 'article.pdf' : null,
+          chunkCount: sourceType === 'file' ? initialArticle?.chunkCount || 0 : 0,
+          createdAt: initialArticle?.createdAt || new Date().toISOString()
+        },
+        sourceType === 'file' ? uploadedDataUrl : null
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="relative max-w-md w-full bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] text-slate-900 font-sans">
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+          <h3 className="text-base font-black text-slate-900">
+            {initialArticle ? 'Edit Article' : 'Publish Article'}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-200 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-4 text-xs">
+          <div>
+            <label className="font-bold text-slate-700 block mb-1">Article Title *</label>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+              placeholder="e.g. Quantum Entanglement and Modern Computing"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 focus:bg-white font-bold"
+            />
+          </div>
+
+          <div>
+            <label className="font-bold text-slate-700 block mb-1">Written By (Author) *</label>
+            <input
+              type="text"
+              value={author}
+              onChange={(e) => setAuthor(e.target.value)}
+              required
+              placeholder="e.g. Tamim Iqbal"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 focus:bg-white font-semibold"
+            />
+          </div>
+
+          {/* Source Type Switcher */}
+          <div className="space-y-2">
+            <label className="font-bold text-slate-700 block">PDF Attachment *</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSourceType('file');
+                  setErrorMsg(null);
+                }}
+                className={`py-2 px-3 rounded-xl font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  sourceType === 'file'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>PDF File</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSourceType('link');
+                  setErrorMsg(null);
+                }}
+                className={`py-2 px-3 rounded-xl font-bold border flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  sourceType === 'link'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>PDF Link</span>
+              </button>
+            </div>
+          </div>
+
+          {sourceType === 'file' ? (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <input
+                type="file"
+                ref={pdfInputRef}
+                accept="application/pdf,.pdf"
+                onChange={(e) => e.target.files?.[0] && handlePdfUpload(e.target.files[0])}
+                className="hidden"
+              />
+
+              {uploadingFile ? (
+                <div className="p-4 rounded-xl bg-slate-100 flex items-center justify-center gap-2 text-slate-600 font-semibold">
+                  <DotLoader size="sm" color="emerald" />
+                  <span>Loading PDF file...</span>
+                </div>
+              ) : hasExistingChunkedFile || uploadedDataUrl ? (
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200 flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-slate-900 text-xs truncate">
+                      {fileName || 'Attached Article PDF'}
+                    </p>
+                    <span className="text-[10px] font-bold text-emerald-700">
+                      PDF Ready
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => pdfInputRef.current?.click()}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold transition-colors cursor-pointer"
+                  >
+                    Change
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => pdfInputRef.current?.click()}
+                    className="w-full py-3 px-3 rounded-xl border border-dashed border-slate-300 hover:border-emerald-500 bg-white hover:bg-emerald-50/40 text-slate-600 hover:text-emerald-700 font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Upload className="w-4 h-4 text-emerald-600" />
+                    <span>Select PDF File</span>
+                  </button>
+                  <p className="text-[10px] text-slate-400 text-center mt-1.5">
+                    Supports PDF documents up to 12 MB
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <label className="font-bold text-slate-700 block">PDF Link URL *</label>
+              <input
+                type="url"
+                value={linkUrl}
+                onChange={(e) => setLinkUrl(e.target.value)}
+                placeholder="https://drive.google.com/file/d/... or https://.../article.pdf"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-900 text-xs font-mono focus:border-emerald-600 focus:outline-none"
+              />
+              <p className="text-[10px] text-slate-500">
+                Supports Google Drive share links, Dropbox links, or direct .pdf URLs.
+              </p>
+            </div>
+          )}
+
+          {errorMsg && (
+            <p className="text-[11px] text-rose-600 font-semibold flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{errorMsg}</span>
+            </p>
+          )}
+
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || uploadingFile}
+              className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold shadow-xs transition-colors cursor-pointer flex items-center gap-2"
+            >
+              {submitting ? (
+                <>
+                  <DotLoader size="sm" color="white" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                <span>{initialArticle ? 'Update Article' : 'Publish Article'}</span>
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+

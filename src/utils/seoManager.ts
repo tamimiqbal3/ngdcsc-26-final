@@ -1,4 +1,4 @@
-import type { ClubNotice } from '../types';
+import type { ClubArticle, ClubNotice } from '../types';
 import {
   buildRouteSeoMetadata,
   buildStructuredDataJsonLd,
@@ -29,11 +29,15 @@ function upsertLinkTag(rel: string, href: string) {
   el.setAttribute('href', href);
 }
 
-export function applyRouteSeo(route: SeoRouteKey, activeNotice?: ClubNotice | null) {
+export function applyRouteSeo(
+  route: SeoRouteKey,
+  activeNotice?: ClubNotice | null,
+  activeArticle?: ClubArticle | null
+) {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
   const origin = window.location.origin;
-  const meta = buildRouteSeoMetadata(route, activeNotice);
+  const meta = buildRouteSeoMetadata(route, activeNotice, activeArticle);
   const fullUrl = `${origin}${meta.canonicalPath}`;
   const imageUrl = `${origin}/assets/club-logo.png`;
 
@@ -65,7 +69,7 @@ export function applyRouteSeo(route: SeoRouteKey, activeNotice?: ClubNotice | nu
 
   upsertLinkTag('canonical', fullUrl);
 
-  const jsonLd = buildStructuredDataJsonLd(meta, origin, route, activeNotice);
+  const jsonLd = buildStructuredDataJsonLd(meta, origin, route, activeNotice, activeArticle);
   let scriptEl = document.head.querySelector<HTMLScriptElement>(
     'script#ngdcsc-route-jsonld[type="application/ld+json"]'
   );

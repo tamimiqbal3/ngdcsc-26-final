@@ -107,6 +107,19 @@ export interface ClubNotice {
   createdAt?: string;
 }
 
+export type ArticleSourceType = 'file' | 'link';
+
+export interface ClubArticle {
+  id: string;
+  title: string;
+  author: string;
+  sourceType: ArticleSourceType;
+  fileUrl?: string | null;
+  fileName?: string | null;
+  chunkCount?: number;
+  createdAt?: string;
+}
+
 export interface AdminUser {
   uid: string;
   email: string;

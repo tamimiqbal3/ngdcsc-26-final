@@ -42,7 +42,8 @@ import {
   UserCheck,
   Eye,
   EyeOff,
-  Link2
+  Link2,
+  BookOpen
 } from 'lucide-react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { 
@@ -51,6 +52,7 @@ import {
   SectionType, 
   BatchType, 
   ClubNotice, 
+  ClubArticle,
   MembershipRegistrationSetting, 
   RegistrationStatusMode,
   DEFAULT_SKILL_OPTIONS,
@@ -60,6 +62,8 @@ import {
 import ScienceBackground from './ScienceBackground';
 import ExecutiveCommitteePage from './ExecutiveCommitteePage';
 import NoticesPage from './NoticesPage';
+import ArticlesPage from './ArticlesPage';
+import ArticleReaderPage from './ArticleReaderPage';
 import MemberStatusSearch from './MemberStatusSearch';
 import ConfirmationSlipPage from './ConfirmationSlipPage';
 import AdminPanel from './AdminPanel';
@@ -79,6 +83,8 @@ import {
   registerMemberAccount,
   formatAuthError,
   subscribeToNotices, 
+  subscribeToArticles,
+  getCachedArticles,
   subscribeToActiveMemberCount,
   getCachedActiveMemberCount,
   getCachedNotices,
@@ -117,7 +123,7 @@ const INITIAL_FORM: MembershipFormData = {
   agreedToRules: false
 };
 
-type ViewType = 'home' | 'form' | 'committee' | 'notices' | 'notice_detail' | 'status' | 'slip' | 'login' | 'dashboard' | 'admin' | '404';
+type ViewType = 'home' | 'form' | 'committee' | 'notices' | 'notice_detail' | 'articles' | 'article_reader' | 'status' | 'slip' | 'login' | 'dashboard' | 'admin' | '404';
 
 const getNoticeIdFromUrl = (): string | null => {
   if (typeof window === 'undefined') return null;
@@ -141,6 +147,9 @@ const resolveCurrentView = (): ViewType => {
   if (hash === 'admin' || rawPath === '/admin' || rawPath.endsWith('/admin')) return 'admin';
   if (hash === 'login' || hash === 'signin' || rawPath === '/login' || rawPath.endsWith('/login')) return 'login';
   if (hash === 'dashboard' || hash === 'my-dashboard' || rawPath === '/dashboard' || rawPath === '/my-dashboard' || rawPath.endsWith('/dashboard')) return 'dashboard';
+  if (hash === 'articles' || hash.startsWith('articles?') || rawPath === '/articles' || rawPath.endsWith('/articles')) {
+    return getNoticeIdFromUrl() ? 'article_reader' : 'articles';
+  }
   if (hash === 'notices' || hash.startsWith('notices?') || rawPath === '/notices' || rawPath.endsWith('/notices')) {
     return getNoticeIdFromUrl() ? 'notice_detail' : 'notices';
   }
@@ -678,7 +687,10 @@ export default function App() {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [liveNotices, setLiveNotices] = useState<ClubNotice[]>(() => getCachedNotices());
+  const [liveArticles, setLiveArticles] = useState<ClubArticle[]>(() => getCachedArticles());
+  const [articlesSynced, setArticlesSynced] = useState<boolean>(() => getCachedArticles().length > 0);
   const [selectedNoticeId, setSelectedNoticeId] = useState<string | null>(() => getNoticeIdFromUrl());
+  const [selectedArticleId, setSelectedArticleId] = useState<string | null>(() => getNoticeIdFromUrl());
   const [noticeReturnView, setNoticeReturnView] = useState<'home' | 'notices' | 'dashboard'>('notices');
   const [activeMemberCount, setActiveMemberCount] = useState<number | null>(() => getCachedActiveMemberCount());
 
@@ -686,6 +698,15 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = subscribeToNotices((data) => {
       setLiveNotices(data);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Real-time listener for articles
+  useEffect(() => {
+    const unsubscribe = subscribeToArticles((data) => {
+      setLiveArticles(data);
+      setArticlesSynced(true);
     });
     return () => unsubscribe();
   }, []);
@@ -725,11 +746,21 @@ export default function App() {
     if (view !== 'notice_detail') {
       setSelectedNoticeId(null);
     }
+    if (view !== 'article_reader') {
+      setSelectedArticleId(null);
+    }
     setCurrentView(view);
     setMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     try {
-      const targetPath = view === 'home' ? '/' : view === 'notice_detail' ? '/notices' : `/${view}`;
+      const targetPath =
+        view === 'home'
+          ? '/'
+          : view === 'notice_detail'
+          ? '/notices'
+          : view === 'article_reader'
+          ? '/articles'
+          : `/${view}`;
       window.history.pushState(null, '', targetPath);
     } catch {
       // ignore
@@ -752,10 +783,24 @@ export default function App() {
     }
   };
 
+  const openArticleReaderPage = (article: ClubArticle) => {
+    setSelectedArticleId(article.id);
+    setCurrentView('article_reader');
+    setMenuOpen(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    try {
+      window.history.pushState(null, '', `/articles?id=${encodeURIComponent(article.id)}`);
+    } catch {
+      // ignore
+    }
+  };
+
   // Listen to popstate & hashchange for browser navigation
   useEffect(() => {
     const handlePopState = () => {
-      setSelectedNoticeId(getNoticeIdFromUrl());
+      const nextId = getNoticeIdFromUrl();
+      setSelectedNoticeId(nextId);
+      setSelectedArticleId(nextId);
       setCurrentView(resolveCurrentView());
     };
     window.addEventListener('popstate', handlePopState);
@@ -772,8 +817,12 @@ export default function App() {
       currentView === 'notice_detail' && selectedNoticeId
         ? liveNotices.find((n) => n.id === selectedNoticeId) || null
         : null;
-    applyRouteSeo(currentView, activeNotice);
-  }, [currentView, selectedNoticeId, liveNotices]);
+    const activeArticle =
+      currentView === 'article_reader' && selectedArticleId
+        ? liveArticles.find((a) => a.id === selectedArticleId) || null
+        : null;
+    applyRouteSeo(currentView, activeNotice, activeArticle);
+  }, [currentView, selectedNoticeId, selectedArticleId, liveNotices, liveArticles]);
 
   // Close 3-dot menu on outside click
   useEffect(() => {
@@ -1104,6 +1153,18 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => navigateTo('articles')}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+                currentView === 'articles' || currentView === 'article_reader'
+                  ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] font-semibold'
+                  : 'text-slate-600 hover:text-slate-950 hover:bg-white/50'
+              }`}
+            >
+              Articles
+            </button>
+
+            <button
+              type="button"
               onClick={() => navigateTo('committee')}
               className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
                 currentView === 'committee'
@@ -1264,6 +1325,19 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => navigateTo('articles')}
+              className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
+                currentView === 'articles' || currentView === 'article_reader'
+                  ? 'bg-slate-100 font-semibold text-slate-950'
+                  : 'text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <span>Articles</span>
+              <BookOpen className="w-4 h-4 text-slate-500" />
+            </button>
+
+            <button
+              type="button"
               onClick={() => navigateTo('committee')}
               className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
                 currentView === 'committee' ? 'bg-slate-100 font-semibold text-slate-950' : 'text-slate-700 hover:bg-slate-50'
@@ -1314,6 +1388,17 @@ export default function App() {
           onNoticeViewed={(id) => {
             if (authUser?.uid) markNoticeAsReadForUser(authUser.uid, id);
           }}
+        />
+      ) : currentView === 'articles' ? (
+        <ArticlesPage
+          onBack={() => navigateTo('home')}
+          onOpenArticle={(article) => openArticleReaderPage(article)}
+        />
+      ) : currentView === 'article_reader' ? (
+        <ArticleReaderPage
+          article={liveArticles.find((a) => a.id === selectedArticleId) || null}
+          loading={!articlesSynced}
+          onBack={() => navigateTo('articles')}
         />
       ) : currentView === '404' ? (
         <NotFoundPage

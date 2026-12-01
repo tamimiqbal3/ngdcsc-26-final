@@ -16,6 +16,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 interface PdfInlineViewerProps {
   fileUrl: string;
   fileName?: string | null;
+  bare?: boolean;
 }
 
 function dataUrlToUint8Array(dataUrl: string): Uint8Array {
@@ -42,7 +43,23 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return bytes;
 }
 
-export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerProps) {
+function buildClientFallbackPreviewUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname.toLowerCase().includes('drive.google.com')) {
+      const pathMatch = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      const id = pathMatch?.[1] || u.searchParams.get('id');
+      if (id) {
+        return `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(rawUrl)}`;
+}
+
+export default function PdfInlineViewer({ fileUrl, fileName, bare = false }: PdfInlineViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const pagesHostRef = useRef<HTMLDivElement>(null);
 
@@ -52,6 +69,7 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
   const [loadingDoc, setLoadingDoc] = useState<boolean>(true);
   const [renderingPages, setRenderingPages] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [iframeFallbackUrl, setIframeFallbackUrl] = useState<string | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(720);
 
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -62,7 +80,8 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
     if (!el) return;
 
     const updateWidth = () => {
-      const next = Math.max(260, Math.floor(el.clientWidth - 24));
+      const padding = bare ? 0 : 24;
+      const next = Math.max(260, Math.floor(el.clientWidth - padding));
       setContainerWidth((prev) => (Math.abs(prev - next) > 8 ? next : prev));
     };
 
@@ -76,9 +95,9 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
 
     window.addEventListener('resize', updateWidth);
     return () => window.removeEventListener('resize', updateWidth);
-  }, []);
+  }, [bare]);
 
-  // Load PDF document from data URL or remote URL
+  // Load PDF document from data URL, proxied remote URL, or relative URL
   useEffect(() => {
     let cancelled = false;
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
@@ -86,6 +105,7 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
     const loadPdf = async () => {
       setLoadingDoc(true);
       setErrorMsg(null);
+      setIframeFallbackUrl(null);
       setNumPages(0);
       setRenderedCount(0);
 
@@ -99,9 +119,35 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
       }
 
       try {
-        let sourceData: Uint8Array;
+        let sourceData: Uint8Array | null = null;
+
         if (fileUrl.startsWith('data:')) {
           sourceData = dataUrlToUint8Array(fileUrl);
+        } else if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://')) {
+          try {
+            const proxyResp = await fetch(`/api/pdf-proxy?url=${encodeURIComponent(fileUrl)}`);
+            const ct = (proxyResp.headers.get('content-type') || '').toLowerCase();
+
+            if (ct.includes('application/json')) {
+              const jsonData: any = await proxyResp.json();
+              if (!cancelled && jsonData?.fallbackPreviewUrl) {
+                setIframeFallbackUrl(jsonData.fallbackPreviewUrl);
+                return;
+              }
+            } else if (proxyResp.ok) {
+              const buf = await proxyResp.arrayBuffer();
+              sourceData = new Uint8Array(buf);
+            }
+          } catch {
+            // Fall through to embedded preview fallback
+          }
+
+          if (!sourceData) {
+            if (!cancelled) {
+              setIframeFallbackUrl(buildClientFallbackPreviewUrl(fileUrl));
+            }
+            return;
+          }
         } else {
           const resp = await fetch(fileUrl);
           if (!resp.ok) {
@@ -111,7 +157,7 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
           sourceData = new Uint8Array(buf);
         }
 
-        if (cancelled) return;
+        if (cancelled || !sourceData) return;
 
         loadingTask = pdfjsLib.getDocument({ data: sourceData });
         const doc = await loadingTask.promise;
@@ -124,7 +170,11 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
       } catch (err) {
         console.error('PDF inline load error:', err);
         if (!cancelled) {
-          setErrorMsg('Unable to render this PDF directly on this browser.');
+          if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://')) {
+            setIframeFallbackUrl(buildClientFallbackPreviewUrl(fileUrl));
+          } else {
+            setErrorMsg('Unable to render this PDF directly on this browser.');
+          }
         }
       } finally {
         if (!cancelled) {
@@ -177,16 +227,19 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
           const renderViewport = page.getViewport({ scale: fitScale * dpr });
 
           const pageCard = document.createElement('div');
-          pageCard.className =
-            'bg-white rounded-xl border border-slate-200/90 shadow-sm overflow-hidden mx-auto transition-all';
+          pageCard.className = bare
+            ? 'bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden mx-auto'
+            : 'bg-white rounded-xl border border-slate-200/90 shadow-sm overflow-hidden mx-auto transition-all';
           pageCard.style.width = `${Math.floor(displayViewport.width)}px`;
           pageCard.style.maxWidth = '100%';
 
-          const pageHeader = document.createElement('div');
-          pageHeader.className =
-            'px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase tracking-wider';
-          pageHeader.textContent = `Page ${pageNum} of ${doc.numPages}`;
-          pageCard.appendChild(pageHeader);
+          if (!bare) {
+            const pageHeader = document.createElement('div');
+            pageHeader.className =
+              'px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase tracking-wider';
+            pageHeader.textContent = `Page ${pageNum} of ${doc.numPages}`;
+            pageCard.appendChild(pageHeader);
+          }
 
           const canvas = document.createElement('canvas');
           canvas.width = Math.floor(renderViewport.width);
@@ -236,7 +289,38 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
         }
       });
     };
-  }, [numPages, containerWidth, zoom]);
+  }, [numPages, containerWidth, zoom, bare]);
+
+  if (bare) {
+    return (
+      <div ref={containerRef} className="w-full space-y-4">
+        {(loadingDoc || (!iframeFallbackUrl && !errorMsg && renderingPages && renderedCount === 0)) && (
+          <div className="py-20 flex items-center justify-center">
+            <DotLoader size="md" color="emerald" />
+          </div>
+        )}
+
+        {iframeFallbackUrl && !loadingDoc && (
+          <iframe
+            src={iframeFallbackUrl}
+            title="Document"
+            className="w-full h-[82vh] min-h-[540px] rounded-xl border border-slate-200 bg-white shadow-xs"
+            allow="autoplay"
+          />
+        )}
+
+        {errorMsg && !loadingDoc && !iframeFallbackUrl && (
+          <div className="py-12 flex items-center justify-center">
+            <AlertCircle className="w-6 h-6 text-rose-500" />
+          </div>
+        )}
+
+        {!loadingDoc && !errorMsg && !iframeFallbackUrl && (
+          <div ref={pagesHostRef} className="space-y-4" />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -264,7 +348,7 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
         </div>
 
         {/* Zoom Controls */}
-        {numPages > 0 && !errorMsg && (
+        {numPages > 0 && !errorMsg && !iframeFallbackUrl && (
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200/80 shrink-0">
             <button
               type="button"
@@ -311,7 +395,16 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
           </div>
         )}
 
-        {errorMsg && (
+        {iframeFallbackUrl && !loadingDoc && (
+          <iframe
+            src={iframeFallbackUrl}
+            title={fileName || 'Document Viewer'}
+            className="w-full h-[68vh] min-h-[460px] rounded-xl border border-slate-200 bg-white"
+            allow="autoplay"
+          />
+        )}
+
+        {errorMsg && !iframeFallbackUrl && (
           <div className="p-6 rounded-xl bg-white border border-rose-200 text-center space-y-2.5">
             <AlertCircle className="w-6 h-6 text-rose-500 mx-auto" />
             <p className="text-xs font-bold text-slate-800">{errorMsg}</p>
@@ -327,7 +420,7 @@ export default function PdfInlineViewer({ fileUrl, fileName }: PdfInlineViewerPr
           </div>
         )}
 
-        {!loadingDoc && !errorMsg && (
+        {!loadingDoc && !errorMsg && !iframeFallbackUrl && (
           <>
             {renderingPages && renderedCount === 0 && (
               <div className="py-12 flex flex-col items-center justify-center text-center">

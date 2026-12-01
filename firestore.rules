@@ -154,6 +154,17 @@ service cloud.firestore {
       allow read, write: if isSuperAdmin();
     }
 
+    // 11. Club Articles & Chunked PDF Payloads: Anyone can read; only authorized club admin can publish/edit/delete
+    match /articles/{articleId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+
+      match /chunks/{chunkId} {
+        allow read: if true;
+        allow write: if isSuperAdmin();
+      }
+    }
+
     // Fallback: Default deny for any other collections
     match /{document=**} {
       allow read, write: if false;
