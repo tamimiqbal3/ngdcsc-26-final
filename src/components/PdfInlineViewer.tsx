@@ -19,42 +19,54 @@ interface PdfInlineViewerProps {
   bare?: boolean;
 }
 
-function dataUrlToUint8Array(dataUrl: string): Uint8Array {
-  const commaIndex = dataUrl.indexOf(',');
-  if (commaIndex === -1) {
-    throw new Error('Invalid PDF data URL');
-  }
-  const meta = dataUrl.slice(0, commaIndex);
-  const rawBody = dataUrl.slice(commaIndex + 1);
-  if (meta.includes(';base64')) {
-    const binaryStr = window.atob(rawBody.replace(/\s/g, ''));
-    const len = binaryStr.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) {
-      bytes[i] = binaryStr.charCodeAt(i);
+async function dataUrlToUint8ArrayAsync(dataUrl: string): Promise<Uint8Array> {
+  try {
+    const resp = await fetch(dataUrl);
+    const buf = await resp.arrayBuffer();
+    return new Uint8Array(buf);
+  } catch {
+    const commaIndex = dataUrl.indexOf(',');
+    if (commaIndex === -1) {
+      throw new Error('Invalid PDF data URL');
+    }
+    const meta = dataUrl.slice(0, commaIndex);
+    const rawBody = dataUrl.slice(commaIndex + 1);
+    if (meta.includes(';base64')) {
+      const binaryStr = window.atob(rawBody.replace(/\s/g, ''));
+      const len = binaryStr.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+      }
+      return bytes;
+    }
+    const decoded = decodeURIComponent(rawBody);
+    const bytes = new Uint8Array(decoded.length);
+    for (let i = 0; i < decoded.length; i++) {
+      bytes[i] = decoded.charCodeAt(i);
     }
     return bytes;
   }
-  const decoded = decodeURIComponent(rawBody);
-  const bytes = new Uint8Array(decoded.length);
-  for (let i = 0; i < decoded.length; i++) {
-    bytes[i] = decoded.charCodeAt(i);
+}
+
+function extractGoogleDriveId(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    if (!u.hostname.toLowerCase().includes('drive.google.com')) return null;
+    const pathMatch = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (pathMatch?.[1]) return pathMatch[1];
+    const idParam = u.searchParams.get('id');
+    if (idParam && /^[a-zA-Z0-9_-]{10,}$/.test(idParam)) return idParam;
+  } catch {
+    return null;
   }
-  return bytes;
+  return null;
 }
 
 function buildClientFallbackPreviewUrl(rawUrl: string): string {
-  try {
-    const u = new URL(rawUrl);
-    if (u.hostname.toLowerCase().includes('drive.google.com')) {
-      const pathMatch = u.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
-      const id = pathMatch?.[1] || u.searchParams.get('id');
-      if (id) {
-        return `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`;
-      }
-    }
-  } catch {
-    // ignore
+  const driveId = extractGoogleDriveId(rawUrl);
+  if (driveId) {
+    return `https://drive.google.com/file/d/${encodeURIComponent(driveId)}/preview`;
   }
   return `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(rawUrl)}`;
 }
@@ -97,7 +109,7 @@ export default function PdfInlineViewer({ fileUrl, fileName, bare = false }: Pdf
     return () => window.removeEventListener('resize', updateWidth);
   }, [bare]);
 
-  // Load PDF document from data URL, proxied remote URL, or relative URL
+  // Load PDF document cleanly with instant Google Drive preview & async non-blocking decoding
   useEffect(() => {
     let cancelled = false;
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
@@ -122,8 +134,19 @@ export default function PdfInlineViewer({ fileUrl, fileName, bare = false }: Pdf
         let sourceData: Uint8Array | null = null;
 
         if (fileUrl.startsWith('data:')) {
-          sourceData = dataUrlToUint8Array(fileUrl);
+          sourceData = await dataUrlToUint8ArrayAsync(fileUrl);
         } else if (fileUrl.startsWith('http://') || fileUrl.startsWith('https://')) {
+          // Google Drive links stream fastest directly via /preview without downloading the full PDF first
+          const driveId = extractGoogleDriveId(fileUrl);
+          if (driveId) {
+            if (!cancelled) {
+              setIframeFallbackUrl(
+                `https://drive.google.com/file/d/${encodeURIComponent(driveId)}/preview`
+              );
+            }
+            return;
+          }
+
           try {
             const proxyResp = await fetch(`/api/pdf-proxy?url=${encodeURIComponent(fileUrl)}`);
             const ct = (proxyResp.headers.get('content-type') || '').toLowerCase();
@@ -197,7 +220,7 @@ export default function PdfInlineViewer({ fileUrl, fileName, bare = false }: Pdf
     };
   }, [fileUrl]);
 
-  // Render all pages into high-DPI canvases inside the page without downloading
+  // Progressive lazy page renderer: Pages 1-2 render immediately, rest render on scroll via IntersectionObserver
   useEffect(() => {
     const doc = pdfDocRef.current;
     const host = pagesHostRef.current;
@@ -205,82 +228,150 @@ export default function PdfInlineViewer({ fileUrl, fileName, bare = false }: Pdf
 
     let cancelled = false;
     const activeTasks: Array<{ cancel: () => void }> = [];
+    const renderedSet = new Set<number>();
+    const renderingSet = new Set<number>();
+    let observer: IntersectionObserver | null = null;
 
-    const renderAllPages = async () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetWidth = Math.max(260, containerWidth);
+
+    const renderPageIntoSlot = async (pageNum: number, canvas: HTMLCanvasElement) => {
+      if (cancelled || renderedSet.has(pageNum) || renderingSet.has(pageNum)) return;
+      renderingSet.add(pageNum);
+      try {
+        const page = await doc.getPage(pageNum);
+        if (cancelled) return;
+
+        const baseViewport = page.getViewport({ scale: 1 });
+        const fitScale = (targetWidth / baseViewport.width) * zoom;
+        const renderViewport = page.getViewport({ scale: fitScale * dpr });
+
+        canvas.width = Math.floor(renderViewport.width);
+        canvas.height = Math.floor(renderViewport.height);
+        canvas.style.width = '100%';
+        canvas.style.height = 'auto';
+        canvas.style.display = 'block';
+
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const task = page.render({
+            canvasContext: ctx,
+            viewport: renderViewport,
+            canvas
+          });
+          activeTasks.push(task);
+          await task.promise;
+        }
+
+        if (!cancelled) {
+          renderedSet.add(pageNum);
+          setRenderedCount((prev) => prev + 1);
+        }
+      } catch (renderErr: any) {
+        if (renderErr?.name !== 'RenderingCancelledException') {
+          console.warn(`Error rendering PDF page ${pageNum}:`, renderErr);
+        }
+      } finally {
+        renderingSet.delete(pageNum);
+      }
+    };
+
+    const initPages = async () => {
       setRenderingPages(true);
       setRenderedCount(0);
       host.innerHTML = '';
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const targetWidth = Math.max(260, containerWidth);
+      // Estimate page height using Page 1 so placeholder skeletons prevent layout jumps
+      let defaultAspect = 1.414;
+      let defaultWidth = targetWidth * zoom;
+      try {
+        const firstPage = await doc.getPage(1);
+        if (cancelled) return;
+        const vp = firstPage.getViewport({ scale: 1 });
+        defaultWidth = Math.floor(targetWidth * zoom);
+        defaultAspect = vp.height / Math.max(1, vp.width);
+      } catch {
+        // fallback A4 ratio
+      }
+
+      const canvasList: Array<{ pageNum: number; card: HTMLDivElement; canvas: HTMLCanvasElement }> = [];
 
       for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
-        if (cancelled) break;
+        const pageCard = document.createElement('div');
+        pageCard.className = bare
+          ? 'bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden mx-auto'
+          : 'bg-white rounded-xl border border-slate-200/90 shadow-sm overflow-hidden mx-auto transition-all';
+        pageCard.style.width = `${defaultWidth}px`;
+        pageCard.style.maxWidth = '100%';
+        pageCard.dataset.pageNum = String(pageNum);
 
-        try {
-          const page = await doc.getPage(pageNum);
-          if (cancelled) break;
-
-          const baseViewport = page.getViewport({ scale: 1 });
-          const fitScale = (targetWidth / baseViewport.width) * zoom;
-          const displayViewport = page.getViewport({ scale: fitScale });
-          const renderViewport = page.getViewport({ scale: fitScale * dpr });
-
-          const pageCard = document.createElement('div');
-          pageCard.className = bare
-            ? 'bg-white rounded-xl border border-slate-200/80 shadow-xs overflow-hidden mx-auto'
-            : 'bg-white rounded-xl border border-slate-200/90 shadow-sm overflow-hidden mx-auto transition-all';
-          pageCard.style.width = `${Math.floor(displayViewport.width)}px`;
-          pageCard.style.maxWidth = '100%';
-
-          if (!bare) {
-            const pageHeader = document.createElement('div');
-            pageHeader.className =
-              'px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase tracking-wider';
-            pageHeader.textContent = `Page ${pageNum} of ${doc.numPages}`;
-            pageCard.appendChild(pageHeader);
-          }
-
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.floor(renderViewport.width);
-          canvas.height = Math.floor(renderViewport.height);
-          canvas.style.width = '100%';
-          canvas.style.height = 'auto';
-          canvas.style.display = 'block';
-          pageCard.appendChild(canvas);
-
-          host.appendChild(pageCard);
-
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            const task = page.render({
-              canvasContext: ctx,
-              viewport: renderViewport,
-              canvas
-            });
-            activeTasks.push(task);
-            await task.promise;
-          }
-
-          if (!cancelled) {
-            setRenderedCount((prev) => prev + 1);
-          }
-        } catch (renderErr: any) {
-          if (renderErr?.name !== 'RenderingCancelledException') {
-            console.warn(`Error rendering PDF page ${pageNum}:`, renderErr);
-          }
+        if (!bare) {
+          const pageHeader = document.createElement('div');
+          pageHeader.className =
+            'px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-bold text-slate-500 uppercase tracking-wider';
+          pageHeader.textContent = `Page ${pageNum} of ${doc.numPages}`;
+          pageCard.appendChild(pageHeader);
         }
+
+        const canvas = document.createElement('canvas');
+        canvas.style.width = '100%';
+        canvas.style.display = 'block';
+        canvas.style.aspectRatio = `1 / ${defaultAspect.toFixed(4)}`;
+        canvas.className = 'bg-slate-50';
+        pageCard.appendChild(canvas);
+
+        host.appendChild(pageCard);
+        canvasList.push({ pageNum, card: pageCard, canvas });
+      }
+
+      // Immediately render first 2 pages for fast initial reading
+      const eagerCount = Math.min(2, canvasList.length);
+      for (let i = 0; i < eagerCount; i++) {
+        if (cancelled) break;
+        await renderPageIntoSlot(canvasList[i].pageNum, canvasList[i].canvas);
       }
 
       if (!cancelled) {
         setRenderingPages(false);
       }
+
+      if (cancelled || canvasList.length <= eagerCount) return;
+
+      if (typeof IntersectionObserver !== 'undefined') {
+        const slotMap = new Map<Element, { pageNum: number; canvas: HTMLCanvasElement }>();
+        observer = new IntersectionObserver(
+          (entries) => {
+            entries.forEach((entry) => {
+              if (entry.isIntersecting && !cancelled) {
+                const slot = slotMap.get(entry.target);
+                if (slot) {
+                  observer?.unobserve(entry.target);
+                  void renderPageIntoSlot(slot.pageNum, slot.canvas);
+                }
+              }
+            });
+          },
+          { rootMargin: '700px 0px' }
+        );
+
+        for (let i = eagerCount; i < canvasList.length; i++) {
+          const item = canvasList[i];
+          slotMap.set(item.card, { pageNum: item.pageNum, canvas: item.canvas });
+          observer.observe(item.card);
+        }
+      } else {
+        for (let i = eagerCount; i < canvasList.length; i++) {
+          if (cancelled) break;
+          await renderPageIntoSlot(canvasList[i].pageNum, canvasList[i].canvas);
+        }
+      }
     };
 
-    renderAllPages();
+    initPages();
 
     return () => {
       cancelled = true;
+      if (observer) observer.disconnect();
       activeTasks.forEach((t) => {
         try {
           t.cancel();

@@ -1062,9 +1062,13 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
   };
 
   // Article Actions
-  const handleSaveArticle = async (article: ClubArticle, rawDataUrl?: string | null) => {
+  const handleSaveArticle = async (
+    article: ClubArticle,
+    rawDataUrl?: string | null,
+    onProgress?: (percent: number) => void
+  ) => {
     try {
-      const saved = await saveArticleToFirebase(article, rawDataUrl);
+      const saved = await saveArticleToFirebase(article, rawDataUrl, onProgress);
       setArticles((prev) => {
         const exists = prev.some((a) => a.id === saved.id);
         return exists ? prev.map((a) => (a.id === saved.id ? saved : a)) : [saved, ...prev];
@@ -1080,8 +1084,12 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
   const handleDeleteArticle = async (articleId: string | undefined) => {
     if (!articleId) return;
     if (!window.confirm('Are you sure you want to delete this article?')) return;
-    await deleteArticleFromFirebase(articleId);
-    setArticles((prev) => prev.filter((a) => a.id !== articleId));
+    try {
+      await deleteArticleFromFirebase(articleId);
+      setArticles((prev) => prev.filter((a) => a.id !== articleId));
+    } catch (err: any) {
+      alert('Failed to delete article: ' + (err?.message || 'Please try again.'));
+    }
   };
 
   // Filtered and serially ordered members list (1, 2, 3...)
@@ -4877,7 +4885,11 @@ function ArticleModal({
 }: {
   initialArticle: ClubArticle | null;
   onClose: () => void;
-  onSave: (article: ClubArticle, rawDataUrl?: string | null) => Promise<void> | void;
+  onSave: (
+    article: ClubArticle,
+    rawDataUrl?: string | null,
+    onProgress?: (percent: number) => void
+  ) => Promise<void> | void;
 }) {
   const [title, setTitle] = useState(initialArticle?.title || '');
   const [author, setAuthor] = useState(initialArticle?.author || '');
@@ -4900,6 +4912,7 @@ function ArticleModal({
     )
   );
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const pdfInputRef = useRef<HTMLInputElement>(null);
@@ -4956,6 +4969,7 @@ function ArticleModal({
     }
 
     setSubmitting(true);
+    setSaveProgress(5);
     try {
       await onSave(
         {
@@ -4968,10 +4982,12 @@ function ArticleModal({
           chunkCount: sourceType === 'file' ? initialArticle?.chunkCount || 0 : 0,
           createdAt: initialArticle?.createdAt || new Date().toISOString()
         },
-        sourceType === 'file' ? uploadedDataUrl : null
+        sourceType === 'file' ? uploadedDataUrl : null,
+        (pct) => setSaveProgress(pct)
       );
     } finally {
       setSubmitting(false);
+      setSaveProgress(0);
     }
   };
 
@@ -5145,7 +5161,7 @@ function ArticleModal({
               {submitting ? (
                 <>
                   <DotLoader size="sm" color="white" />
-                  <span>Saving...</span>
+                  <span>{saveProgress > 0 ? `Saving ${saveProgress}%...` : 'Saving...'}</span>
                 </>
               ) : (
                 <span>{initialArticle ? 'Update Article' : 'Publish Article'}</span>

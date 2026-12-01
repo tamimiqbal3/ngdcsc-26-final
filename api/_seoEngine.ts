@@ -106,42 +106,51 @@ async function fetchPublicNoticeEntries(origin: string): Promise<SitemapEntry[]>
   }
 }
 
-async function fetchPublicArticleEntries(origin: string): Promise<SitemapEntry[]> {
+async function fetchArticlesCatalogFromRest(): Promise<ClubArticle[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1800);
   try {
     const resp = await fetch(
-      'https://firestore.googleapis.com/v1/projects/ngdcsc-a8228/databases/(default)/documents/articles?pageSize=200',
+      'https://firestore.googleapis.com/v1/projects/ngdcsc-a8228/databases/(default)/documents/settings/articles_catalog',
       { signal: controller.signal }
     );
     if (!resp.ok) return [];
     const data: any = await resp.json();
-    const docs = Array.isArray(data?.documents) ? data.documents : [];
-    const entries: SitemapEntry[] = [];
-    for (const d of docs) {
-      const fields = d?.fields || {};
-      const id =
-        fields?.id?.stringValue ||
-        (typeof d?.name === 'string' ? d.name.split('/').pop() : '');
+    const values = data?.fields?.items?.arrayValue?.values;
+    if (!Array.isArray(values)) return [];
+    const articles: ClubArticle[] = [];
+    for (const v of values) {
+      const f = v?.mapValue?.fields;
+      const id = f?.id?.stringValue;
       if (!id) continue;
-      const createdAt = fields?.createdAt?.stringValue;
-      const validDate =
-        createdAt && /^\d{4}-\d{2}-\d{2}/.test(createdAt)
-          ? createdAt.slice(0, 10)
-          : undefined;
-      entries.push({
-        loc: `${origin}/articles?id=${encodeURIComponent(id)}`,
-        lastmod: validDate,
-        changefreq: 'monthly',
-        priority: '0.75'
+      articles.push({
+        id,
+        title: f?.title?.stringValue || 'Science Article',
+        author: f?.author?.stringValue || 'NGDC SCIENCE CLUB',
+        sourceType: f?.sourceType?.stringValue === 'file' ? 'file' : 'link',
+        fileUrl: f?.fileUrl?.stringValue || null,
+        createdAt: f?.createdAt?.stringValue || undefined
       });
     }
-    return entries;
+    return articles;
   } catch {
     return [];
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchPublicArticleEntries(origin: string): Promise<SitemapEntry[]> {
+  const articles = await fetchArticlesCatalogFromRest();
+  return articles.map((a) => ({
+    loc: `${origin}/articles?id=${encodeURIComponent(a.id)}`,
+    lastmod:
+      a.createdAt && /^\d{4}-\d{2}-\d{2}/.test(a.createdAt)
+        ? a.createdAt.slice(0, 10)
+        : undefined,
+    changefreq: 'monthly',
+    priority: '0.75'
+  }));
 }
 
 export async function handleSitemap(req: SeoRequestLike, res: SeoResponseLike) {
@@ -247,29 +256,8 @@ async function fetchSingleNoticeForSeo(noticeId: string): Promise<ClubNotice | n
 }
 
 async function fetchSingleArticleForSeo(articleId: string): Promise<ClubArticle | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1200);
-  try {
-    const resp = await fetch(
-      `https://firestore.googleapis.com/v1/projects/ngdcsc-a8228/databases/(default)/documents/articles/${encodeURIComponent(articleId)}`,
-      { signal: controller.signal }
-    );
-    if (!resp.ok) return null;
-    const doc: any = await resp.json();
-    const f = doc?.fields;
-    if (!f) return null;
-    return {
-      id: f?.id?.stringValue || articleId,
-      title: f?.title?.stringValue || 'Science Article',
-      author: f?.author?.stringValue || 'NGDC SCIENCE CLUB',
-      sourceType: f?.sourceType?.stringValue === 'file' ? 'file' : 'link',
-      createdAt: f?.createdAt?.stringValue || undefined
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  const list = await fetchArticlesCatalogFromRest();
+  return list.find((a) => a.id === articleId) || null;
 }
 
 export async function injectRouteSeoIntoHtml(
