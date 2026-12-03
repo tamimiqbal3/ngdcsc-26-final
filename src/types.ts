@@ -139,6 +139,21 @@ export interface MembershipRegistrationSetting {
   updatedBy?: string;
 }
 
+export interface SiteCreditsSetting {
+  sectionTitle?: string;
+  developerName: string;
+  developerRole: string;
+  developerSubtitle?: string;
+  developerPhoto?: string | null;
+  developerPortfolioUrl?: string | null;
+  logoDesignerName: string;
+  logoDesignerRole: string;
+  logoDesignerSubtitle?: string;
+  logoDesignerPhoto?: string | null;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export const DEFAULT_SKILL_OPTIONS: string[] = [
   'Video Editing',
   'Photo Editing / Graphic Design',

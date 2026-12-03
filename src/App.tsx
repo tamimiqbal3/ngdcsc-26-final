@@ -25,7 +25,6 @@ import {
   ExternalLink,
   ChevronRight,
   Download,
-  Home,
   ArrowLeft,
   Trophy,
   Atom,
@@ -42,8 +41,7 @@ import {
   UserCheck,
   Eye,
   EyeOff,
-  Link2,
-  BookOpen
+  Link2
 } from 'lucide-react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { 
@@ -53,17 +51,20 @@ import {
   BatchType, 
   ClubNotice, 
   ClubArticle,
+  ExecutiveMember,
   MembershipRegistrationSetting, 
   RegistrationStatusMode,
+  SiteCreditsSetting,
   DEFAULT_SKILL_OPTIONS,
   detectGroupFromRoll,
   GROUP_BADGE_STYLES
 } from './types';
 import ScienceBackground from './ScienceBackground';
-import ExecutiveCommitteePage from './ExecutiveCommitteePage';
+import ExecutiveCommitteePage, { INITIAL_COMMITTEE, resolveGeneralSecretaryPhoto } from './ExecutiveCommitteePage';
 import NoticesPage from './NoticesPage';
 import ArticlesPage from './ArticlesPage';
 import ArticleReaderPage from './ArticleReaderPage';
+import CreditsPage from './CreditsPage';
 import MemberStatusSearch from './MemberStatusSearch';
 import ConfirmationSlipPage from './ConfirmationSlipPage';
 import AdminPanel from './AdminPanel';
@@ -85,12 +86,15 @@ import {
   subscribeToNotices, 
   subscribeToArticles,
   getCachedArticles,
+  subscribeToCommittee,
   subscribeToActiveMemberCount,
   getCachedActiveMemberCount,
   getCachedNotices,
   getCachedRegistrationSetting,
   subscribeRegistrationSetting,
   DEFAULT_REGISTRATION_SETTING,
+  getCachedSiteCredits,
+  subscribeSiteCredits,
   isPresidentEmail,
   subscribeToPresidentInboxThreads,
   subscribeToMemberInboxThread,
@@ -123,7 +127,7 @@ const INITIAL_FORM: MembershipFormData = {
   agreedToRules: false
 };
 
-type ViewType = 'home' | 'form' | 'committee' | 'notices' | 'notice_detail' | 'articles' | 'article_reader' | 'status' | 'slip' | 'login' | 'dashboard' | 'admin' | '404';
+type ViewType = 'home' | 'form' | 'committee' | 'credits' | 'notices' | 'notice_detail' | 'articles' | 'article_reader' | 'status' | 'slip' | 'login' | 'dashboard' | 'admin' | '404';
 
 const getNoticeIdFromUrl = (): string | null => {
   if (typeof window === 'undefined') return null;
@@ -154,6 +158,7 @@ const resolveCurrentView = (): ViewType => {
     return getNoticeIdFromUrl() ? 'notice_detail' : 'notices';
   }
   if (hash === 'committee' || rawPath === '/committee' || rawPath.endsWith('/committee')) return 'committee';
+  if (hash === 'credits' || hash === 'identity' || rawPath === '/credits' || rawPath.endsWith('/credits')) return 'credits';
   if (hash === 'status' || hash === 'check-status' || rawPath === '/status' || rawPath.endsWith('/status')) return 'status';
   if (hash.startsWith('slip') || rawPath === '/slip' || rawPath.endsWith('/slip')) return 'slip';
   if (hash === 'form' || hash === 'register' || hash === 'signup' || rawPath === '/form' || rawPath === '/register' || rawPath === '/signup' || rawPath.endsWith('/form') || rawPath.endsWith('/register')) return 'form';
@@ -163,7 +168,7 @@ const resolveCurrentView = (): ViewType => {
   return '404';
 };
 
-function ClubFooter() {
+function ClubFooter({ onOpenCredits }: { onOpenCredits?: () => void }) {
   return (
     <footer className="mt-auto w-full max-w-5xl mx-auto pt-10 pb-8 text-center flex flex-col items-center gap-3 relative z-10 px-4 border-t border-slate-200/70">
       <div className="flex items-center justify-center gap-4 text-slate-500">
@@ -210,6 +215,18 @@ function ClubFooter() {
 
       <div className="flex items-center justify-center gap-x-3 gap-y-1 flex-wrap text-[11px] text-slate-500 font-medium">
         <span>© 2026 NGDC Science Club • New Government Degree College, Rajshahi</span>
+        {onOpenCredits && (
+          <>
+            <span className="text-slate-300 hidden sm:inline">•</span>
+            <button
+              type="button"
+              onClick={onOpenCredits}
+              className="text-slate-600 hover:text-emerald-700 font-medium hover:underline transition-colors cursor-pointer"
+            >
+              Platform &amp; Visual Identity
+            </button>
+          </>
+        )}
         <span className="text-slate-300 hidden sm:inline">•</span>
         <a
           href="https://portfolio.tamimiq.shop"
@@ -721,6 +738,16 @@ export default function App() {
 
   // Registration portal open/closed setting
   const [registrationSetting, setRegistrationSetting] = useState<MembershipRegistrationSetting>(() => getCachedRegistrationSetting());
+  const [siteCredits, setSiteCredits] = useState<SiteCreditsSetting>(() => getCachedSiteCredits());
+  const [committeeMembers, setCommitteeMembers] = useState<ExecutiveMember[]>(() => {
+    try {
+      const saved = localStorage.getItem('ngdcsc_firebase_committee_cache');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return INITIAL_COMMITTEE;
+  });
 
   // Real-time listener for registration setting
   useEffect(() => {
@@ -729,6 +756,26 @@ export default function App() {
     });
     return () => unsubscribe();
   }, []);
+
+  // Real-time listener for site credits (developer & logo designer)
+  useEffect(() => {
+    const unsubscribe = subscribeSiteCredits((data) => {
+      setSiteCredits(data);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Real-time listener for Executive Committee (syncs General Secretary portrait to Identity & Credits)
+  useEffect(() => {
+    const unsubscribe = subscribeToCommittee((liveList) => {
+      if (liveList && liveList.length > 0) {
+        setCommitteeMembers(liveList);
+      }
+    }, INITIAL_COMMITTEE);
+    return () => unsubscribe();
+  }, []);
+
+  const generalSecretaryPhoto = resolveGeneralSecretaryPhoto(committeeMembers);
 
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>(() => {
     try {
@@ -740,6 +787,7 @@ export default function App() {
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const menuToggleRef = useRef<HTMLButtonElement>(null);
 
   // Sync browser URL history on view change
   const navigateTo = (view: ViewType) => {
@@ -824,10 +872,14 @@ export default function App() {
     applyRouteSeo(currentView, activeNotice, activeArticle);
   }, [currentView, selectedNoticeId, selectedArticleId, liveNotices, liveArticles]);
 
-  // Close 3-dot menu on outside click
+  // Close mobile menu on outside click (ignoring toggle button itself)
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (menuToggleRef.current && menuToggleRef.current.contains(target)) {
+        return;
+      }
+      if (menuRef.current && !menuRef.current.contains(target)) {
         setMenuOpen(false);
       }
     };
@@ -1089,113 +1141,80 @@ export default function App() {
   );
 
   return (
-    <div className="relative min-h-screen text-slate-800 flex flex-col items-center justify-between selection:bg-emerald-500/20 selection:text-emerald-950 font-sans">
+    <div className="relative w-full min-h-screen text-slate-800 flex flex-col items-center justify-between selection:bg-emerald-500/20 selection:text-emerald-950 font-sans">
       {/* Subtle Luminous Science Canvas Animation Background */}
       {!isFullScreenInbox && <ScienceBackground />}
 
-      {/* Modern Floating Navigation Bar */}
+      {/* Formal Institutional Header Bar */}
       {!isFullScreenInbox && (
-      <header className="fixed top-3 sm:top-4 inset-x-0 mx-auto max-w-5xl z-50 px-3 sm:px-4">
-        <div className="w-full bg-white/90 backdrop-blur-md border border-black/[0.08] rounded-full shadow-[0_6px_24px_rgba(0,0,0,0.05)] px-3 sm:px-4 py-2 flex items-center justify-between transition-all">
+      <header className="fixed top-0 left-0 right-0 w-full z-50 bg-white border-b border-slate-200 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+        <div className="w-full max-w-5xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           {/* Brand Identity */}
           <button
             type="button"
             onClick={() => navigateTo('home')}
-            className="flex items-center gap-2.5 cursor-pointer text-left group"
+            className="flex items-center gap-2.5 sm:gap-3 cursor-pointer text-left group min-w-0 flex-1 md:flex-initial"
           >
             <img
               src="/assets/club-logo.png"
               alt="NGDC Science Club"
               decoding="async"
-              className="w-7 h-7 sm:w-8 sm:h-8 object-contain group-hover:scale-105 transition-transform"
+              className="w-8 h-8 sm:w-9 sm:h-9 object-contain shrink-0"
             />
-            <div className="flex flex-col">
-              <span className="text-xs sm:text-sm font-semibold text-slate-900 tracking-tight leading-tight flex items-center gap-1.5">
-                <span>NGDC Science Club</span>
-                <span className="hidden md:inline-block text-[10px] font-medium text-slate-500 bg-black/[0.04] px-1.5 py-0.5 rounded-full border border-black/[0.04]">
-                  Rajshahi
-                </span>
+            <div className="flex flex-col min-w-0">
+              <span className="text-[13.5px] sm:text-[15px] font-bold text-slate-900 tracking-tight leading-none truncate group-hover:text-emerald-800 transition-colors">
+                NGDC Science Club
               </span>
-              <span className="text-[10px] text-slate-500 hidden sm:block font-normal">
-                New Govt. Degree College
+              <span className="text-[10px] sm:text-[10.5px] text-slate-500 font-medium truncate leading-none mt-1 tracking-wide">
+                New Govt. Degree College, Rajshahi
               </span>
             </div>
           </button>
 
-          {/* Desktop Segmented Navigation Tabs (Including Login / Sign Up tab) */}
-          <nav className="hidden md:flex items-center gap-1 bg-black/[0.03] p-1 rounded-full border border-black/[0.04]">
-            <button
-              type="button"
-              onClick={() => navigateTo('home')}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                currentView === 'home'
-                  ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] font-semibold'
-                  : 'text-slate-600 hover:text-slate-950 hover:bg-white/50'
-              }`}
-            >
-              Overview
-            </button>
+          {/* Desktop Formal Navigation Links */}
+          <nav aria-label="Primary Navigation" className="hidden md:flex items-center gap-5 lg:gap-6 h-full shrink-0">
+            {[
+              { view: 'home' as ViewType, label: 'Overview', active: currentView === 'home' },
+              {
+                view: 'notices' as ViewType,
+                label: 'Notices',
+                active: currentView === 'notices' || currentView === 'notice_detail'
+              },
+              {
+                view: 'articles' as ViewType,
+                label: 'Articles',
+                active: currentView === 'articles' || currentView === 'article_reader'
+              },
+              { view: 'committee' as ViewType, label: 'Committee', active: currentView === 'committee' },
+              { view: 'credits' as ViewType, label: 'Identity', active: currentView === 'credits' },
+              { view: 'status' as ViewType, label: 'Check Status', active: currentView === 'status' }
+            ].map((tab) => (
+              <button
+                key={tab.view}
+                type="button"
+                onClick={() => navigateTo(tab.view)}
+                className={`h-full inline-flex items-center border-b-2 text-[13px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  tab.active
+                    ? 'border-emerald-700 text-slate-950 font-semibold'
+                    : 'border-transparent text-slate-600 hover:text-slate-950 hover:border-slate-300 font-medium'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
 
-            <button
-              type="button"
-              onClick={() => navigateTo('notices')}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                currentView === 'notices' || currentView === 'notice_detail'
-                  ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] font-semibold'
-                  : 'text-slate-600 hover:text-slate-950 hover:bg-white/50'
-              }`}
-            >
-              <span>Notices</span>
-              {liveNotices.length > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('articles')}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                currentView === 'articles' || currentView === 'article_reader'
-                  ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] font-semibold'
-                  : 'text-slate-600 hover:text-slate-950 hover:bg-white/50'
-              }`}
-            >
-              Articles
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('committee')}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                currentView === 'committee'
-                  ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] font-semibold'
-                  : 'text-slate-600 hover:text-slate-950 hover:bg-white/50'
-              }`}
-            >
-              Committee
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('status')}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-                currentView === 'status'
-                  ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] font-semibold'
-                  : 'text-slate-600 hover:text-slate-950 hover:bg-white/50'
-              }`}
-            >
-              Check Status
-            </button>
-
+          {/* Desktop Member Portal Action */}
+          <div className="hidden md:flex items-center shrink-0">
             <button
               type="button"
               onClick={() => navigateTo(authUser ? 'dashboard' : 'login')}
-              className={`px-3.5 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
                 currentView === 'login' || currentView === 'dashboard'
-                  ? 'bg-emerald-600 text-white shadow-xs'
+                  ? 'bg-emerald-800 text-white'
                   : authUser
-                  ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                  : 'bg-white/80 text-slate-800 hover:bg-white hover:text-emerald-700 shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-300'
+                  : 'bg-slate-900 hover:bg-black text-white'
               }`}
             >
               {authUser ? (
@@ -1203,7 +1222,7 @@ export default function App() {
                   <UserCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>My Dashboard</span>
                   {inboxUnreadCount > 0 && (
-                    <span className="px-1.5 py-0.5 min-w-[18px] text-center rounded-full bg-red-600 text-white text-[10px] font-black leading-none shadow-2xs">
+                    <span className="px-1.5 py-0.5 min-w-[18px] text-center rounded bg-red-600 text-white text-[10px] font-bold leading-none">
                       {inboxUnreadCount}
                     </span>
                   )}
@@ -1211,23 +1230,23 @@ export default function App() {
               ) : (
                 <>
                   <LogIn className="w-3.5 h-3.5 shrink-0" />
-                  <span>Login / Sign Up</span>
+                  <span>Sign In</span>
                 </>
               )}
             </button>
-          </nav>
+          </div>
 
-          {/* Right Action Buttons (Visible on Mobile + Compact Hamburger) */}
-          <div className="flex md:hidden items-center gap-1.5">
+          {/* Mobile Formal Right Controls */}
+          <div className="flex md:hidden items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => navigateTo(authUser ? 'dashboard' : 'login')}
-              className={`px-3 py-1.5 rounded-full flex items-center gap-1.5 border text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 currentView === 'login' || currentView === 'dashboard'
-                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                  ? 'bg-emerald-800 border-emerald-800 text-white'
                   : authUser
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
-                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800'
+                  ? 'bg-slate-50 border-slate-300 text-slate-900'
+                  : 'bg-slate-900 border-slate-900 hover:bg-black text-white'
               }`}
             >
               {authUser ? (
@@ -1235,120 +1254,163 @@ export default function App() {
                   <UserCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>Dashboard</span>
                   {inboxUnreadCount > 0 && (
-                    <span className="px-1.5 py-0.5 min-w-[16px] text-center rounded-full bg-red-600 text-white text-[9.5px] font-black leading-none">
+                    <span className="px-1.5 py-0.5 min-w-[16px] text-center rounded bg-red-600 text-white text-[10px] font-bold leading-none">
                       {inboxUnreadCount}
                     </span>
                   )}
                 </>
               ) : (
                 <>
-                  <LogIn className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                  <span>Login / Sign Up</span>
+                  <LogIn className="w-3.5 h-3.5 shrink-0" />
+                  <span>Sign In</span>
                 </>
               )}
             </button>
 
-            {/* Mobile Menu Hamburger */}
             <button
+              ref={menuToggleRef}
               type="button"
-              onClick={() => setMenuOpen(!menuOpen)}
-              className="w-8 h-8 rounded-full bg-black/[0.04] hover:bg-black/[0.08] text-slate-700 flex items-center justify-center transition-all cursor-pointer shrink-0"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              className={`min-w-[38px] min-h-[38px] rounded-lg border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                menuOpen
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+              }`}
               aria-label="Toggle Navigation Menu"
+              aria-expanded={menuOpen}
             >
               {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
           </div>
         </div>
-
-        {/* Mobile Navigation Drawer Sheet */}
-        {menuOpen && (
-          <div 
-            ref={menuRef}
-            className="md:hidden mt-2 p-3 bg-white border border-black/[0.08] rounded-2xl shadow-xl space-y-1 animate-in fade-in zoom-in-95 duration-150 text-slate-800"
-          >
-            <button
-              type="button"
-              onClick={() => navigateTo('home')}
-              className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
-                currentView === 'home' ? 'bg-slate-100 font-semibold text-slate-950' : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>Overview</span>
-              <Home className="w-4 h-4 text-slate-500" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo(authUser ? 'dashboard' : 'login')}
-              className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-semibold flex items-center justify-between cursor-pointer ${
-                currentView === 'login' || currentView === 'dashboard'
-                  ? 'bg-emerald-50 text-emerald-800'
-                  : 'text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <span>{authUser ? 'My Dashboard' : 'Login / Sign Up'}</span>
-                {authUser && inboxUnreadCount > 0 && (
-                  <span className="px-1.5 py-0.5 min-w-[18px] text-center rounded-full bg-red-600 text-white text-[10px] font-black leading-none">
-                    {inboxUnreadCount}
-                  </span>
-                )}
-              </span>
-              {authUser ? (
-                <UserCheck className="w-4 h-4 text-emerald-600" />
-              ) : (
-                <LogIn className="w-4 h-4 text-emerald-600" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('status')}
-              className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
-                currentView === 'status' ? 'bg-slate-100 font-semibold text-slate-950' : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>Check Application Status</span>
-              <Search className="w-4 h-4 text-slate-500" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('notices')}
-              className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
-                currentView === 'notices' ? 'bg-slate-100 font-semibold text-slate-950' : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>Notice Board</span>
-              <Bell className="w-4 h-4 text-slate-500" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('articles')}
-              className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
-                currentView === 'articles' || currentView === 'article_reader'
-                  ? 'bg-slate-100 font-semibold text-slate-950'
-                  : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>Articles</span>
-              <BookOpen className="w-4 h-4 text-slate-500" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => navigateTo('committee')}
-              className={`w-full px-4 py-2.5 rounded-2xl text-left text-xs font-medium flex items-center justify-between cursor-pointer ${
-                currentView === 'committee' ? 'bg-slate-100 font-semibold text-slate-950' : 'text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>Executive Committee</span>
-              <Users className="w-4 h-4 text-slate-500" />
-            </button>
-          </div>
-        )}
       </header>
+      )}
+
+      {/* Formal Mobile Dropdown Directory (rendered outside header so fixed positioning uses viewport) */}
+      {!isFullScreenInbox && menuOpen && (
+        <div
+          className="md:hidden fixed inset-x-0 top-16 bottom-0 z-40 bg-slate-950/35 flex flex-col justify-start"
+          onClick={() => setMenuOpen(false)}
+        >
+          <div
+            ref={menuRef}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full bg-white border-b border-slate-200 shadow-lg text-slate-900 max-h-[calc(100dvh-4rem)] overflow-y-auto"
+          >
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-widest text-slate-500">
+                Portal Directory
+              </span>
+              <span className="text-[11px] font-medium text-slate-500">
+                NGDC Science Club
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {[
+                {
+                  view: 'home' as ViewType,
+                  active: currentView === 'home',
+                  title: 'Overview',
+                  subtitle: 'Club home, wings & annual science fest'
+                },
+                {
+                  view: 'notices' as ViewType,
+                  active: currentView === 'notices' || currentView === 'notice_detail',
+                  title: 'Notice Board',
+                  subtitle: 'Official announcements & circular PDFs'
+                },
+                {
+                  view: 'articles' as ViewType,
+                  active: currentView === 'articles' || currentView === 'article_reader',
+                  title: 'Articles & Publications',
+                  subtitle: 'Read published scientific articles online'
+                },
+                {
+                  view: 'committee' as ViewType,
+                  active: currentView === 'committee',
+                  title: 'Executive Committee',
+                  subtitle: 'Session 2026–2027 leadership board'
+                },
+                {
+                  view: 'credits' as ViewType,
+                  active: currentView === 'credits',
+                  title: 'Platform & Visual Identity',
+                  subtitle: 'Website architecture & club crest credits'
+                },
+                {
+                  view: 'status' as ViewType,
+                  active: currentView === 'status',
+                  title: 'Check Application Status',
+                  subtitle: 'Verify membership status & payment slip'
+                }
+              ].map((item) => (
+                <button
+                  key={item.view}
+                  type="button"
+                  onClick={() => navigateTo(item.view)}
+                  className={`w-full px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                    item.active
+                      ? 'bg-emerald-50/70 text-emerald-950'
+                      : 'bg-white hover:bg-slate-50 text-slate-900'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className={`text-[13.5px] leading-tight truncate ${
+                      item.active ? 'font-bold text-emerald-900' : 'font-semibold text-slate-900'
+                    }`}>
+                      {item.title}
+                    </p>
+                    <p className="text-[11px] text-slate-500 leading-tight mt-0.5 truncate">
+                      {item.subtitle}
+                    </p>
+                  </div>
+
+                  {item.active ? (
+                    <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
+                      Current
+                    </span>
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+              ))}
+            </div>
+
+            <div className="px-4 py-3.5 bg-slate-50 border-t border-slate-200 grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => navigateTo(authUser ? 'dashboard' : 'login')}
+                className="w-full py-2.5 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-900 text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <span>{authUser ? 'My Member Dashboard' : 'Member Sign In / Login'}</span>
+                  {authUser && inboxUnreadCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-bold leading-none">
+                      {inboxUnreadCount}
+                    </span>
+                  )}
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigateTo('form')}
+                className="w-full py-2.5 px-3.5 rounded-lg bg-slate-900 hover:bg-black text-white text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer"
+              >
+                <span>
+                  {registrationSetting.status === 'closed'
+                    ? 'View Registration Announcement'
+                    : registrationSetting.status === 'coming_soon'
+                    ? 'Upcoming Registration Notice'
+                    : 'Apply for Club Membership'}
+                </span>
+                <ChevronRight className="w-4 h-4 text-emerald-400" />
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Image Adjust / Crop Modal */}
@@ -1366,6 +1428,12 @@ export default function App() {
           <ExecutiveCommitteePage 
             onBackToRegistration={() => navigateTo('home')} 
           />
+      ) : currentView === 'credits' ? (
+        <CreditsPage
+          credits={siteCredits}
+          generalSecretaryPhoto={generalSecretaryPhoto}
+          onBack={() => navigateTo('home')}
+        />
       ) : currentView === 'notices' ? (
         <NoticesPage
           onBack={() => navigateTo('home')}
@@ -2476,7 +2544,7 @@ export default function App() {
       )}
 
       {/* Global Club Footer on EVERY single page except dedicated full-screen Inbox */}
-      {!isFullScreenInbox && <ClubFooter />}
+      {!isFullScreenInbox && <ClubFooter onOpenCredits={() => navigateTo('credits')} />}
     </div>
   );
 }

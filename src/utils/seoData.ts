@@ -7,6 +7,7 @@ export type SeoRouteKey =
   | 'articles'
   | 'article_reader'
   | 'committee'
+  | 'credits'
   | 'status'
   | 'form'
   | 'login'
@@ -532,6 +533,31 @@ export function buildRouteSeoMetadata(
         robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
         ogType: 'website',
         breadcrumbLabel: 'Executive Committee'
+      };
+
+    case 'credits':
+      return {
+        title: 'Platform & Visual Identity – NGDC SCIENCE CLUB | NGDCSC',
+        description:
+          'Website development and official club crest design credits for NGDC SCIENCE CLUB (New Government Degree College, Rajshahi). Built by Tamim Iqbal; official club logo designed by Ahmed Al Alahi Shoccho.',
+        keywords: dedupeKeywords([
+          [
+            'Tamim Iqbal NGDC Science Club',
+            'Ahmed Al Alahi Shoccho NGDC Science Club',
+            'NGDC Science Club Website Developer',
+            'NGDC Science Club Logo Designer',
+            'NGDCSC Platform & Visual Identity',
+            'তামিম ইকবাল এনজিডিসি সায়েন্স ক্লাব',
+            'আহমেদ আলী এলাহি স্বচ্ছ এনজিডিসি সায়েন্স ক্লাব'
+          ],
+          COMMITTEE_SPECIFIC_KEYWORDS,
+          CORE_BRAND_KEYWORDS,
+          CORE_ACADEMIC_KEYWORDS
+        ]),
+        canonicalPath: '/credits',
+        robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
+        ogType: 'website',
+        breadcrumbLabel: 'Platform & Visual Identity'
       };
 
     case 'status':

@@ -59,9 +59,11 @@ import {
   AttendanceMethod,
   PRESIDENT_EMAIL,
   PRESIDENT_DISPLAY_NAME,
+  PRESIDENT_PHOTO_URL,
   InboxSenderRole,
   InboxThread,
-  InboxMessage
+  InboxMessage,
+  SiteCreditsSetting
 } from '../types';
 
 import { getAnalytics, isSupported } from 'firebase/analytics';
@@ -3590,7 +3592,138 @@ export async function deleteArticleFromFirebase(id: string): Promise<void> {
   }
 }
 
+// ==================== SITE CREDITS (DEVELOPER & LOGO DESIGNER) ====================
 
+const LS_SITE_CREDITS_KEY = 'ngdcsc_site_credits_v1';
+const SITE_CREDITS_DOC_ID = 'site_credits';
 
+export const DEFAULT_SITE_CREDITS: SiteCreditsSetting = {
+  sectionTitle: 'Platform & Visual Identity',
+  developerName: 'Tamim Iqbal',
+  developerRole: 'Website Built By',
+  developerSubtitle:
+    'Architected and developed the official NGDC Science Club website, student portal, and management suite.',
+  developerPhoto: PRESIDENT_PHOTO_URL,
+  developerPortfolioUrl: 'https://portfolio.tamimiq.shop',
+  logoDesignerName: 'Ahmed Al Alahi Shoccho',
+  logoDesignerRole: 'Club Logo Designed By',
+  logoDesignerSubtitle:
+    'Designed the official NGDC Science Club emblem and visual crest representing scientific inquiry.',
+  logoDesignerPhoto: null
+};
 
+function normalizeSiteCredits(raw?: Partial<SiteCreditsSetting> | null): SiteCreditsSetting {
+  return {
+    ...DEFAULT_SITE_CREDITS,
+    ...(raw || {}),
+    sectionTitle: raw?.sectionTitle?.trim() || DEFAULT_SITE_CREDITS.sectionTitle,
+    developerName: raw?.developerName?.trim() || DEFAULT_SITE_CREDITS.developerName,
+    developerRole: raw?.developerRole?.trim() || DEFAULT_SITE_CREDITS.developerRole,
+    developerSubtitle:
+      raw?.developerSubtitle !== undefined
+        ? raw.developerSubtitle
+        : DEFAULT_SITE_CREDITS.developerSubtitle,
+    developerPhoto:
+      raw?.developerPhoto !== undefined ? raw.developerPhoto : DEFAULT_SITE_CREDITS.developerPhoto,
+    developerPortfolioUrl:
+      raw?.developerPortfolioUrl !== undefined
+        ? raw.developerPortfolioUrl
+        : DEFAULT_SITE_CREDITS.developerPortfolioUrl,
+    logoDesignerName: raw?.logoDesignerName?.trim() || DEFAULT_SITE_CREDITS.logoDesignerName,
+    logoDesignerRole: raw?.logoDesignerRole?.trim() || DEFAULT_SITE_CREDITS.logoDesignerRole,
+    logoDesignerSubtitle:
+      raw?.logoDesignerSubtitle !== undefined
+        ? raw.logoDesignerSubtitle
+        : DEFAULT_SITE_CREDITS.logoDesignerSubtitle,
+    logoDesignerPhoto: raw?.logoDesignerPhoto ?? null
+  };
+}
 
+export function getCachedSiteCredits(): SiteCreditsSetting {
+  try {
+    const raw = localStorage.getItem(LS_SITE_CREDITS_KEY);
+    if (raw) {
+      return normalizeSiteCredits(JSON.parse(raw));
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_SITE_CREDITS;
+}
+
+export async function fetchSiteCredits(): Promise<SiteCreditsSetting> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', SITE_CREDITS_DOC_ID));
+    if (snap.exists()) {
+      const normalized = normalizeSiteCredits(snap.data() as Partial<SiteCreditsSetting>);
+      try {
+        localStorage.setItem(LS_SITE_CREDITS_KEY, JSON.stringify(normalized));
+      } catch {
+        // ignore
+      }
+      return normalized;
+    }
+  } catch (err) {
+    console.warn('Error fetching site credits:', err);
+  }
+  return getCachedSiteCredits();
+}
+
+export function subscribeSiteCredits(
+  callback: (credits: SiteCreditsSetting) => void
+): Unsubscribe {
+  callback(getCachedSiteCredits());
+
+  const docRef = doc(db, 'settings', SITE_CREDITS_DOC_ID);
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        const normalized = normalizeSiteCredits(snap.data() as Partial<SiteCreditsSetting>);
+        try {
+          localStorage.setItem(LS_SITE_CREDITS_KEY, JSON.stringify(normalized));
+        } catch {
+          // ignore
+        }
+        callback(normalized);
+      } else {
+        callback(DEFAULT_SITE_CREDITS);
+      }
+    },
+    (err) => {
+      console.warn('Site credits snapshot warning:', err);
+    }
+  );
+}
+
+export async function updateSiteCredits(credits: SiteCreditsSetting): Promise<void> {
+  const normalized = normalizeSiteCredits({
+    ...credits,
+    updatedAt: new Date().toISOString()
+  });
+
+  try {
+    localStorage.setItem(LS_SITE_CREDITS_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore
+  }
+
+  await setDoc(
+    doc(db, 'settings', SITE_CREDITS_DOC_ID),
+    cleanFirestoreData({
+      sectionTitle: normalized.sectionTitle || DEFAULT_SITE_CREDITS.sectionTitle,
+      developerName: normalized.developerName,
+      developerRole: normalized.developerRole,
+      developerSubtitle: normalized.developerSubtitle || '',
+      developerPhoto: normalized.developerPhoto || null,
+      developerPortfolioUrl: normalized.developerPortfolioUrl || null,
+      logoDesignerName: normalized.logoDesignerName,
+      logoDesignerRole: normalized.logoDesignerRole,
+      logoDesignerSubtitle: normalized.logoDesignerSubtitle || '',
+      logoDesignerPhoto: normalized.logoDesignerPhoto || null,
+      updatedAt: normalized.updatedAt,
+      updatedBy: normalized.updatedBy || auth.currentUser?.email || 'admin'
+    }),
+    { merge: true }
+  );
+}

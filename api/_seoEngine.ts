@@ -162,6 +162,7 @@ export async function handleSitemap(req: SeoRequestLike, res: SeoResponseLike) {
     { loc: `${origin}/notices`, lastmod: today, changefreq: 'daily', priority: '0.9' },
     { loc: `${origin}/articles`, lastmod: today, changefreq: 'daily', priority: '0.9' },
     { loc: `${origin}/committee`, lastmod: today, changefreq: 'monthly', priority: '0.8' },
+    { loc: `${origin}/credits`, lastmod: today, changefreq: 'monthly', priority: '0.7' },
     { loc: `${origin}/status`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
     { loc: `${origin}/form`, lastmod: today, changefreq: 'weekly', priority: '0.8' },
     { loc: `${origin}/login`, lastmod: today, changefreq: 'monthly', priority: '0.6' }
@@ -220,6 +221,7 @@ function resolveRouteFromRequestPath(rawPath: string, itemId: string | null): Se
   if (clean === '/articles' || clean.endsWith('/articles')) return itemId ? 'article_reader' : 'articles';
   if (clean === '/notices' || clean.endsWith('/notices')) return itemId ? 'notice_detail' : 'notices';
   if (clean === '/committee' || clean.endsWith('/committee')) return 'committee';
+  if (clean === '/credits' || clean.endsWith('/credits')) return 'credits';
   if (clean === '/status' || clean.endsWith('/status')) return 'status';
   if (clean === '/slip' || clean.endsWith('/slip')) return 'slip';
   if (clean === '/form' || clean === '/register' || clean === '/signup' || clean.endsWith('/form') || clean.endsWith('/register')) return 'form';

@@ -93,6 +93,19 @@ export const INITIAL_COMMITTEE: CommitteeMember[] = [
   }
 ];
 
+export function resolveGeneralSecretaryPhoto(committeeList: ExecutiveMember[]): string | null {
+  const gsFromList = committeeList.find(
+    (m) =>
+      m.id === 'gs' ||
+      m.role.trim().toLowerCase().includes('general secretary')
+  );
+  if (gsFromList?.image && gsFromList.image.trim()) {
+    return gsFromList.image.trim();
+  }
+  const fallbackGs = INITIAL_COMMITTEE.find((m) => m.id === 'gs');
+  return fallbackGs?.image?.trim() || null;
+}
+
 interface ExecutiveCommitteePageProps {
   onBackToRegistration: () => void;
 }

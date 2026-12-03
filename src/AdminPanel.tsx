@@ -42,9 +42,12 @@ import {
   Sparkles,
   QrCode,
   BookOpen,
-  Link2
+  Link2,
+  Code2,
+  Palette
 } from 'lucide-react';
 import ImageAdjustModal from './components/ImageAdjustModal';
+import SiteCreditsSection from './components/SiteCreditsSection';
 import EmailLogsPanel from './components/EmailLogsPanel';
 import AdminAttendancePanel from './components/AdminAttendancePanel';
 import { 
@@ -58,6 +61,7 @@ import {
   BatchType,
   MembershipRegistrationSetting, 
   RegistrationStatusMode,
+  SiteCreditsSetting,
   DEFAULT_SKILL_OPTIONS,
   EmailLogRecord,
   AttendanceRecord,
@@ -99,6 +103,11 @@ import {
   subscribeRegistrationSetting,
   updateRegistrationSetting,
   DEFAULT_REGISTRATION_SETTING,
+  getCachedSiteCredits,
+  fetchSiteCredits,
+  subscribeSiteCredits,
+  updateSiteCredits,
+  DEFAULT_SITE_CREDITS,
   fetchEmailLogsFromFirebase,
   subscribeToEmailLogs,
   ensureMemberAuthAccount,
@@ -114,7 +123,7 @@ import {
   onAuthStateChanged, 
   User 
 } from 'firebase/auth';
-import { INITIAL_COMMITTEE } from './ExecutiveCommitteePage';
+import { INITIAL_COMMITTEE, resolveGeneralSecretaryPhoto } from './ExecutiveCommitteePage';
 import ConfirmationSlipModal from './components/ConfirmationSlipModal';
 import DotLoader from './components/DotLoader';
 import NotificationPermissionBanner from './components/NotificationPermissionBanner';
@@ -136,7 +145,7 @@ interface AdminPanelProps {
   onExit: () => void;
 }
 
-type TabType = 'dashboard' | 'members' | 'attendance' | 'email_logs' | 'committee' | 'notices' | 'articles' | 'settings';
+type TabType = 'dashboard' | 'members' | 'attendance' | 'email_logs' | 'committee' | 'notices' | 'articles' | 'credits' | 'settings';
 
 export default function AdminPanel({ onExit }: AdminPanelProps) {
   // Auth state
@@ -290,6 +299,8 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
 
   // File input refs
   const memberPhotoInputRef = useRef<HTMLInputElement>(null);
+  const devPhotoInputRef = useRef<HTMLInputElement>(null);
+  const logoDesignerPhotoInputRef = useRef<HTMLInputElement>(null);
 
   // Toast notification
   const [copiedToast, setCopiedToast] = useState<string | null>(null);
@@ -347,6 +358,11 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
   const [newSkillInput, setNewSkillInput] = useState('');
   const [savingSkills, setSavingSkills] = useState(false);
 
+  // Site Credits State (Developer & Logo Designer)
+  const [siteCredits, setSiteCredits] = useState<SiteCreditsSetting>(() => getCachedSiteCredits());
+  const [draftCredits, setDraftCredits] = useState<SiteCreditsSetting>(() => getCachedSiteCredits());
+  const [savingCredits, setSavingCredits] = useState(false);
+
   // Sync draft fields whenever regSetting changes
   useEffect(() => {
     if (regSetting) {
@@ -355,6 +371,12 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
       setDraftMessage(regSetting.message || '');
     }
   }, [regSetting]);
+
+  useEffect(() => {
+    if (siteCredits) {
+      setDraftCredits(siteCredits);
+    }
+  }, [siteCredits]);
 
   const activeSkills = useMemo(() => {
     return (regSetting.skills && regSetting.skills.length > 0)
@@ -557,6 +579,66 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
     reader.readAsDataURL(file);
   };
 
+  const handleCreditPhotoUpload = (file: File, target: 'developer' | 'logoDesigner') => {
+    if (!file.type.startsWith('image/')) return;
+    if (file.size > 8 * 1024 * 1024) {
+      setCopiedToast('Photo size cannot exceed 8MB.');
+      setTimeout(() => setCopiedToast(null), 2500);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const raw = e.target?.result as string;
+      if (raw) {
+        setAdjustingPhotoModal({
+          src: raw,
+          onApply: (adjusted) => {
+            setDraftCredits((prev) =>
+              target === 'developer'
+                ? { ...prev, developerPhoto: adjusted }
+                : { ...prev, logoDesignerPhoto: adjusted }
+            );
+          }
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveSiteCredits = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!draftCredits.developerName.trim() || !draftCredits.logoDesignerName.trim()) {
+      setCopiedToast('Developer Name and Logo Designer Name are required.');
+      setTimeout(() => setCopiedToast(null), 2800);
+      return;
+    }
+    setSavingCredits(true);
+    try {
+      const payload: SiteCreditsSetting = {
+        ...draftCredits,
+        sectionTitle: draftCredits.sectionTitle?.trim() || DEFAULT_SITE_CREDITS.sectionTitle,
+        developerName: draftCredits.developerName.trim(),
+        developerRole: draftCredits.developerRole.trim() || DEFAULT_SITE_CREDITS.developerRole,
+        developerSubtitle: draftCredits.developerSubtitle?.trim() || '',
+        developerPortfolioUrl: draftCredits.developerPortfolioUrl?.trim() || null,
+        logoDesignerName: draftCredits.logoDesignerName.trim(),
+        logoDesignerRole: draftCredits.logoDesignerRole.trim() || DEFAULT_SITE_CREDITS.logoDesignerRole,
+        logoDesignerSubtitle: draftCredits.logoDesignerSubtitle?.trim() || '',
+        updatedBy: currentUser?.email || 'admin'
+      };
+      await updateSiteCredits(payload);
+      setSiteCredits(payload);
+      setCopiedToast('Website & Logo Credits saved successfully!');
+      setTimeout(() => setCopiedToast(null), 2800);
+    } catch (err: any) {
+      console.error('Failed to save site credits:', err);
+      setCopiedToast('Failed to save credits: ' + (err?.message || 'Permission or network error'));
+      setTimeout(() => setCopiedToast(null), 3500);
+    } finally {
+      setSavingCredits(false);
+    }
+  };
+
   // Check auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -633,6 +715,11 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
       setArticles(liveArticles);
     });
 
+    // 8. Site Credits real-time stream
+    const unsubSiteCredits = subscribeSiteCredits((creditsData) => {
+      setSiteCredits(creditsData);
+    });
+
     return () => {
       unsubMembers();
       unsubCommittee();
@@ -642,24 +729,27 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
       unsubAttendance();
       unsubAttendanceSessions();
       unsubArticles();
+      unsubSiteCredits();
     };
   }, [isAuthenticated]);
 
   const loadAllData = async () => {
     setLoadingData(true);
     try {
-      const [membersData, committeeData, noticesData, articlesData, emailLogsData] = await Promise.all([
+      const [membersData, committeeData, noticesData, articlesData, emailLogsData, siteCreditsData] = await Promise.all([
         fetchMembersFromFirebase(),
         fetchCommitteeFromFirebase(INITIAL_COMMITTEE),
         fetchNoticesFromFirebase(),
         fetchArticlesFromFirebase(),
-        fetchEmailLogsFromFirebase()
+        fetchEmailLogsFromFirebase(),
+        fetchSiteCredits()
       ]);
       setMembers(membersData);
       setCommittee(committeeData);
       setNotices(noticesData);
       setArticles(articlesData);
       setEmailLogs(emailLogsData);
+      setSiteCredits(siteCreditsData);
     } catch (err) {
       console.error('Error loading admin data:', err);
     } finally {
@@ -1496,6 +1586,20 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
             }`}>
               {articles.length}
             </span>
+          </button>
+
+          {/* 5B. Website & Logo Credits Tab */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('credits')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0 ${
+              activeTab === 'credits'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Code2 className="w-4 h-4 shrink-0" />
+            <span>Credits</span>
           </button>
 
           {/* 5. Registration & Skills Settings Tab */}
@@ -2539,6 +2643,290 @@ export default function AdminPanel({ onExit }: AdminPanelProps) {
               </div>
             )}
           </div>
+        )}
+
+        {/* ===================== TAB 3C: WEBSITE & LOGO CREDITS ===================== */}
+        {activeTab === 'credits' && (
+          <form onSubmit={handleSaveSiteCredits} className="space-y-6 animate-in fade-in duration-200">
+            <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center border border-emerald-500/20 shrink-0">
+                  <Code2 className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
+                    Website &amp; Logo Credits Section
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Manage the developer (Tamim Iqbal) and club logo designer (Ahmed Al Alahi Shoccho) section shown on the main website.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDraftCredits(DEFAULT_SITE_CREDITS)}
+                  className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  Reset Defaults
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCredits}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
+                >
+                  {savingCredits ? <DotLoader size="sm" color="white" /> : <Check className="w-3.5 h-3.5" />}
+                  <span>{savingCredits ? 'Saving...' : 'Save Credits'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Section Title Input */}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs">
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Section Heading on Website
+              </label>
+              <input
+                type="text"
+                value={draftCredits.sectionTitle || ''}
+                onChange={(e) => setDraftCredits((prev) => ({ ...prev, sectionTitle: e.target.value }))}
+                placeholder="Platform & Visual Identity"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 text-xs sm:text-sm font-bold focus:bg-white focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+
+            {/* Two Editor Columns */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* Developer Card Editor */}
+              <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+                <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+                  <Code2 className="w-4 h-4 text-emerald-600" />
+                  <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                    Website Developer
+                  </h3>
+                </div>
+
+                {/* Developer Photo */}
+                <div className="flex items-center gap-4">
+                  <div className="w-20 h-24 rounded-xl overflow-hidden bg-slate-100 border border-slate-200 shrink-0">
+                    <img
+                      src={draftCredits.developerPhoto || DEFAULT_SITE_CREDITS.developerPhoto || ''}
+                      alt={draftCredits.developerName}
+                      className="w-full h-full object-cover object-top"
+                      referrerPolicy="no-referrer"
+                    />
+                  </div>
+                  <div className="space-y-2 flex-1 min-w-0">
+                    <input
+                      ref={devPhotoInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => e.target.files?.[0] && handleCreditPhotoUpload(e.target.files[0], 'developer')}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => devPhotoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Upload &amp; Crop Photo</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftCredits((prev) => ({
+                            ...prev,
+                            developerPhoto: DEFAULT_SITE_CREDITS.developerPhoto
+                          }))
+                        }
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                      >
+                        Use Default Photo
+                      </button>
+                    </div>
+                    <input
+                      type="url"
+                      value={draftCredits.developerPhoto || ''}
+                      onChange={(e) =>
+                        setDraftCredits((prev) => ({ ...prev, developerPhoto: e.target.value || null }))
+                      }
+                      placeholder="Or paste photo URL..."
+                      className="w-full px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Developer Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={draftCredits.developerName}
+                      onChange={(e) => setDraftCredits((prev) => ({ ...prev, developerName: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 font-bold text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Credit Label</label>
+                    <input
+                      type="text"
+                      value={draftCredits.developerRole}
+                      onChange={(e) => setDraftCredits((prev) => ({ ...prev, developerRole: e.target.value }))}
+                      placeholder="Website Built By"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 font-semibold text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="text-xs">
+                  <label className="font-bold text-slate-700 block mb-1">Short Description</label>
+                  <textarea
+                    rows={2}
+                    value={draftCredits.developerSubtitle || ''}
+                    onChange={(e) => setDraftCredits((prev) => ({ ...prev, developerSubtitle: e.target.value }))}
+                    className="w-full p-3 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none leading-relaxed"
+                  />
+                </div>
+
+                <div className="text-xs">
+                  <label className="font-bold text-slate-700 block mb-1">Portfolio URL (Optional)</label>
+                  <input
+                    type="url"
+                    value={draftCredits.developerPortfolioUrl || ''}
+                    onChange={(e) =>
+                      setDraftCredits((prev) => ({ ...prev, developerPortfolioUrl: e.target.value }))
+                    }
+                    placeholder="https://portfolio.tamimiq.shop"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 font-mono text-slate-800 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Club Logo Designer Card Editor */}
+              <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
+                <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+                  <Palette className="w-4 h-4 text-emerald-600" />
+                  <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                    Club Logo Designer
+                  </h3>
+                </div>
+
+                {/* Logo / Designer Photo (defaults to General Secretary portrait) */}
+                {(() => {
+                  const gsPhoto = resolveGeneralSecretaryPhoto(committee);
+                  const previewPhotoSrc = draftCredits.logoDesignerPhoto || gsPhoto || CLUB_LOGO_URL;
+                  const hasPortrait = Boolean(draftCredits.logoDesignerPhoto || gsPhoto);
+                  return (
+                    <>
+                      <div className="flex items-center gap-4">
+                        <div className="w-20 h-24 rounded-xl overflow-hidden bg-slate-50 border border-slate-200 shrink-0 flex items-center justify-center">
+                          <img
+                            src={previewPhotoSrc}
+                            alt={draftCredits.logoDesignerName}
+                            className={
+                              hasPortrait
+                                ? 'w-full h-full object-cover object-top'
+                                : 'w-full h-full object-contain p-2'
+                            }
+                            referrerPolicy="no-referrer"
+                          />
+                        </div>
+                        <div className="space-y-2 flex-1 min-w-0">
+                          <input
+                            ref={logoDesignerPhotoInputRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) =>
+                              e.target.files?.[0] && handleCreditPhotoUpload(e.target.files[0], 'logoDesigner')
+                            }
+                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => logoDesignerPhotoInputRef.current?.click()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition-colors cursor-pointer"
+                            >
+                              <Camera className="w-3.5 h-3.5" />
+                              <span>Upload Custom Photo</span>
+                            </button>
+                            {draftCredits.logoDesignerPhoto && (
+                              <button
+                                type="button"
+                                onClick={() => setDraftCredits((prev) => ({ ...prev, logoDesignerPhoto: null }))}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Use General Secretary Photo
+                              </button>
+                            )}
+                          </div>
+                          <input
+                            type="url"
+                            value={draftCredits.logoDesignerPhoto || ''}
+                            onChange={(e) =>
+                              setDraftCredits((prev) => ({ ...prev, logoDesignerPhoto: e.target.value || null }))
+                            }
+                            placeholder="Optional override URL (leave empty to use General Secretary photo)..."
+                            className="w-full px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Logo Designer Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={draftCredits.logoDesignerName}
+                      onChange={(e) => setDraftCredits((prev) => ({ ...prev, logoDesignerName: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 font-bold text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">Credit Label</label>
+                    <input
+                      type="text"
+                      value={draftCredits.logoDesignerRole}
+                      onChange={(e) => setDraftCredits((prev) => ({ ...prev, logoDesignerRole: e.target.value }))}
+                      placeholder="Club Logo Designed By"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-300 font-semibold text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="text-xs">
+                  <label className="font-bold text-slate-700 block mb-1">Short Description</label>
+                  <textarea
+                    rows={2}
+                    value={draftCredits.logoDesignerSubtitle || ''}
+                    onChange={(e) =>
+                      setDraftCredits((prev) => ({ ...prev, logoDesignerSubtitle: e.target.value }))
+                    }
+                    className="w-full p-3 rounded-xl bg-slate-50 border border-slate-300 text-slate-900 focus:bg-white focus:border-emerald-600 focus:outline-none leading-relaxed"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live Preview */}
+            <div className="space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500 px-1">
+                Public Website Live Preview (/credits)
+              </p>
+              <SiteCreditsSection
+                credits={draftCredits}
+                generalSecretaryPhoto={resolveGeneralSecretaryPhoto(committee)}
+              />
+            </div>
+          </form>
         )}
 
         {/* ===================== TAB 4: SETTINGS & CONTROLS ===================== */}
